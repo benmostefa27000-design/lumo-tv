@@ -512,6 +512,16 @@ private fun PhoneLandscapeTopBar(m: AppModel) {
 
 @Composable
 private fun PhoneTopBar(m: AppModel) {
+    if (C.style == "cine") {
+        // Ciné noir : juste le logo et le profil (la recherche est dans la barre du bas)
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("LUMO", color = Color(0xFFFF2D3C), fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 5.sp)
+            Spacer(Modifier.weight(1f))
+            IconFocus(Icons.Default.Settings, "Réglages", tint = Color(0xFFDADADA)) { m.tab = Tab.Settings }
+            ProfileBadge(m) { m.openProfiles() }
+        }
+        return
+    }
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -540,6 +550,7 @@ private fun PhoneBottomBar(m: AppModel) {
         Triple(Tab.Series, Icons.Default.List, "Séries"),
         Triple(Tab.Settings, Icons.Default.Settings, "Réglages")
     )
+    if (C.style == "cine") { CineBottomBar(m); return }
     val g = glassOf(C.style)
     // Barre du bas en « pilule » ; style verre : panneau translucide + onglet actif en pilule blanche
     Box(Modifier.fillMaxWidth().background(C.Bg).padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -560,6 +571,44 @@ private fun PhoneBottomBar(m: AppModel) {
                 ) {
                     Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(22.dp))
                     Text(label, fontSize = 10.sp, color = fg, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** Ciné noir : barre flottante sombre ; l'onglet actif = pilule blanche (icône + nom), les autres = icône + petit nom gris. */
+@Composable
+private fun CineBottomBar(m: AppModel) {
+    val items = listOf(
+        Triple<Tab?, ImageVector, String>(Tab.Home, Icons.Default.Home, "Accueil"),
+        Triple(Tab.Live, Icons.Default.PlayArrow, "Direct"),
+        Triple(Tab.Movies, Icons.Default.Star, "Films"),
+        Triple(Tab.Series, Icons.Default.List, "Séries"),
+        Triple(null, Icons.Default.Search, "Recherche")
+    )
+    Box(Modifier.fillMaxWidth().background(Color.Black).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth().height(62.dp).background(Color(0xFF18181B), RoundedCornerShape(50))
+                .border(1.dp, Color(0xFF2C2C30), RoundedCornerShape(50)).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { (t, icon, label) ->
+                val sel = t != null && m.tab == t
+                val click = { if (t == null) m.go(Screen.Search) else m.tab = t }
+                if (sel) Row(
+                    Modifier.weight(1.6f).height(48.dp).clip(RoundedCornerShape(50)).background(Color.White).clickable { click() },
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(icon, contentDescription = label, tint = Color.Black, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                } else Column(
+                    Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(50)).clickable { click() },
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(icon, contentDescription = label, tint = Color(0xFF9A9AA0), modifier = Modifier.size(22.dp))
+                    Text(label, color = Color(0xFF6E6E74), fontSize = 10.sp, maxLines = 1)
                 }
             }
         }
