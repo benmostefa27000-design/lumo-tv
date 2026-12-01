@@ -248,7 +248,7 @@ fun HomeScreen(m: AppModel) {
                         (androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(450)) { w -> -d * w / 3 } +
                             androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(350)))
                 }) { v ->
-                    if (C.style == "cine" && !isPhoneLandscape(m.isTv)) {
+                    if (C.cine && !isPhoneLandscape(m.isTv)) {
                         val rank = top10.indexOfFirst { it.id == v.id }
                         CineHero(m, v, rank) { if (v.id !in badHero) badHero.add(v.id) }
                     } else Hero(m, v) { if (v.id !in badHero) badHero.add(v.id) }
@@ -266,10 +266,11 @@ fun HomeScreen(m: AppModel) {
             }
         }
         if (progress.isNotEmpty()) item {
-            val cine = C.style == "cine" && !m.isTv
+            val cine = C.cine && !m.isTv
             RowSection(if (cine) "Reprendre" else "Reprendre la lecture") {
                 itemsIndexed(progress, key = { _, it -> it.key }) { i, p ->
-                    if (cine) CineProgressCard(m, p, vodsById, seriesById, onAskRemove = { progAsk = i })
+                    if (cine && C.aurora) AuroraProgressCard(m, p, vodsById, seriesById, onAskRemove = { progAsk = i })
+                    else if (cine) CineProgressCard(m, p, vodsById, seriesById, onAskRemove = { progAsk = i })
                     else ProgressCard(m, p, cardW, vodsById, seriesById, requester = progFr.getOrNull(i), onAskRemove = { progAsk = i })
                 }
             }
@@ -588,8 +589,15 @@ private fun CineHero(m: AppModel, v: Vod, rank: Int, onNoImage: () -> Unit = {})
         info = withContext(Dispatchers.IO) { try { m.client?.vodInfo(v.id) } catch (_: Exception) { null } }
         infoDone = true
     }
-    val h = screenHeightDp() * 0.72f
-    Box(Modifier.fillMaxWidth().height(h).clipToBounds().clickable { m.go(Screen.MovieDetail(v)) }) {
+    val au = C.aurora
+    val h = screenHeightDp() * (if (au) 0.64f else 0.72f)
+    Box(
+        Modifier.fillMaxWidth()
+            .then(if (au) Modifier.padding(start = 12.dp, end = 12.dp, top = 64.dp) else Modifier)
+            .height(h)
+            .then(if (au) Modifier.clip(RoundedCornerShape(34.dp)) else Modifier)
+            .clipToBounds().clickable { m.go(Screen.MovieDetail(v)) }
+    ) {
         // Affiche (format portrait) en priorité : elle remplit l'écran du téléphone ; sinon la grande image
         val tart = rememberTmdbArt("movie", v.name)
         val imgs = listOfNotNull(tart?.poster?.ifBlank { null }, v.icon.ifBlank { null }, tart?.backdrop?.ifBlank { null }, info?.backdrop?.ifBlank { null }).distinct()
@@ -603,11 +611,18 @@ private fun CineHero(m: AppModel, v: Vod, rank: Int, onNoImage: () -> Unit = {})
         // Un seul dégradé : léger en haut (logo lisible), noir profond en bas
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x99000000), 0.16f to Color.Transparent, 0.48f to Color.Transparent, 0.78f to Color(0xD9000000), 1f to Color.Black)))
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
+            if (au) Row(
+                Modifier.clip(RoundedCornerShape(50)).background(Color(0x24FFFFFF)).border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(7.dp).background(C.AuB, androidx.compose.foundation.shape.CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(if (rank >= 0) "N°${rank + 1} du Top 10 de la semaine" else "À la une", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            } else Text(
                 if (rank >= 0) "N°${rank + 1} DU TOP 10 DE LA SEMAINE" else "À LA UNE",
                 color = Color(0xFFFF5A64), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.5.sp
             )
-            TitleArt(v.name, "movie", 38.sp, 96.dp)
+            if (au) TitleArt(v.name, "movie", 46.sp, 110.dp) else TitleArt(v.name, "movie", 38.sp, 96.dp)
             Text(
                 listOfNotNull(
                     info?.genre?.ifBlank { null }?.split(",")?.firstOrNull()?.trim(),
@@ -620,13 +635,15 @@ private fun CineHero(m: AppModel, v: Vod, rank: Int, onNoImage: () -> Unit = {})
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(
-                    Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(50)).background(Color.White)
+                    Modifier.weight(1f).height(if (au) 54.dp else 50.dp).clip(RoundedCornerShape(50))
+                        .then(if (au) Modifier.background(Brush.horizontalGradient(listOf(C.AuA, C.AuB))) else Modifier.background(Color.White))
                         .clickable { m.go(Screen.Player(com.lumo.tv.Playable.Movie(v))) },
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(26.dp))
+                    val onBtn = if (au) Color(0xFF1A0A05) else Color.Black
+                    Icon(Icons.Default.PlayArrow, null, tint = onBtn, modifier = Modifier.size(26.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Lecture", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Lecture", color = onBtn, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
                 val fav = m.isFav("vod", v.id)
                 CineRound(if (fav) "✓" else "+", if (fav) "Retirer de Ma liste" else "Ajouter à Ma liste") { m.toggleFav("vod", v.id) }
@@ -638,9 +655,10 @@ private fun CineHero(m: AppModel, v: Vod, rank: Int, onNoImage: () -> Unit = {})
 
 @Composable
 private fun CineRound(label: String, desc: String, onClick: () -> Unit) {
+    val au = C.aurora
     Box(
-        Modifier.size(50.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(0xFF232326))
-            .border(1.dp, Color(0xFF3A3A3E), androidx.compose.foundation.shape.CircleShape)
+        Modifier.size(if (au) 54.dp else 50.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (au) Color(0x2EFFFFFF) else Color(0xFF232326))
+            .border(1.dp, if (au) Color(0x3DFFFFFF) else Color(0xFF3A3A3E), androidx.compose.foundation.shape.CircleShape)
             .clickable(onClickLabel = desc, onClick = onClick),
         contentAlignment = Alignment.Center
     ) { Text(label, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
@@ -669,6 +687,32 @@ private fun CineProgressCard(m: AppModel, p: Progress, vods: Map<String, Vod>, s
         Text(com.lumo.tv.data.TmdbArt.split(p.title).first.ifBlank { p.title }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         if (p.subtitle.isNotBlank()) Text(p.subtitle, color = Color(0xFF9A9A9A), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Téléphone « Aurora » : « Reprendre » en vignettes arrondies, titre sur l'image, barre de progression dégradée. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun AuroraProgressCard(m: AppModel, p: Progress, vods: Map<String, Vod>, series: Map<String, Series>, onAskRemove: () -> Unit) {
+    val art = rememberTmdbArt(if (p.kind == "vod") "movie" else "tv", p.title)
+    val img = art?.backdrop?.ifBlank { null } ?: p.img
+    val open = {
+        if (p.kind == "vod") m.go(Screen.MovieDetail(vods[p.itemId] ?: Vod(p.itemId, p.title, p.img, "", "", p.ext, 0)))
+        else m.go(Screen.SeriesDetail(series[p.parentId] ?: Series(p.parentId, p.title, p.img, "", "", "", "", 0)))
+    }
+    Box(
+        Modifier.width(214.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)).background(Color(0xFF16131F))
+            .combinedClickable(onClick = { open() }, onLongClick = { onAskRemove(); m.askRemoveProgress(p) })
+    ) {
+        if (img.isNotBlank()) AsyncImage(model = img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xD9000000))))
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 14.dp)) {
+            Text(com.lumo.tv.data.TmdbArt.split(p.title).first.ifBlank { p.title }, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (p.subtitle.isNotBlank()) Text(p.subtitle, color = Color(0xD9FFFFFF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x47FFFFFF))) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(p.fraction.coerceIn(0.02f, 1f)).background(Brush.horizontalGradient(listOf(C.AuA, C.AuB))))
+        }
     }
 }
 

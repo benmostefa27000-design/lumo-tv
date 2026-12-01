@@ -61,7 +61,7 @@ fun LumoApp(m: AppModel) {
     C.style = style
     androidx.compose.runtime.key(style) {
     LumoTheme {
-        Box(Modifier.fillMaxSize().glassBackground(glassOf(style))) {
+        Box(Modifier.fillMaxSize().glassBackground(glassOf(style)).let { if (style == "aurora") it.auroraGlow() else it }) {
             BackHandler(enabled = m.stack.size > 1 || (m.current == Screen.Main && m.tab != Tab.Home)) {
                 if (!m.back() && m.current == Screen.Main) m.tab = Tab.Home
             }
@@ -512,6 +512,18 @@ private fun PhoneLandscapeTopBar(m: AppModel) {
 
 @Composable
 private fun PhoneTopBar(m: AppModel) {
+    if (C.aurora) {
+        // Aurora : point lumineux + « lumo » en minuscules ; réglages et profil à droite
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(13.dp).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(C.AuA, C.AuB)), androidx.compose.foundation.shape.CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text("lumo", color = Color(0xFFF5F2EC), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
+            Spacer(Modifier.weight(1f))
+            IconFocus(Icons.Default.Settings, "Réglages", tint = Color(0xFFDADADA)) { m.tab = Tab.Settings }
+            ProfileBadge(m) { m.openProfiles() }
+        }
+        return
+    }
     if (C.style == "cine") {
         // Ciné noir : juste le logo et le profil (la recherche est dans la barre du bas)
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -550,7 +562,7 @@ private fun PhoneBottomBar(m: AppModel) {
         Triple(Tab.Series, Icons.Default.List, "Séries"),
         Triple(Tab.Settings, Icons.Default.Settings, "Réglages")
     )
-    if (C.style == "cine") { CineBottomBar(m); return }
+    if (C.cine) { CineBottomBar(m); return }
     val g = glassOf(C.style)
     // Barre du bas en « pilule » ; style verre : panneau translucide + onglet actif en pilule blanche
     Box(Modifier.fillMaxWidth().background(C.Bg).padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -587,28 +599,32 @@ private fun CineBottomBar(m: AppModel) {
         Triple(Tab.Series, Icons.Default.List, "Séries"),
         Triple(null, Icons.Default.Search, "Recherche")
     )
-    Box(Modifier.fillMaxWidth().background(Color.Black).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)) {
+    val au = C.aurora
+    Box(Modifier.fillMaxWidth().background(if (au) C.Bg else Color.Black).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)) {
         Row(
-            Modifier.fillMaxWidth().height(62.dp).background(Color(0xFF18181B), RoundedCornerShape(50))
-                .border(1.dp, Color(0xFF2C2C30), RoundedCornerShape(50)).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().height(62.dp).background(if (au) Color(0xFF16131F) else Color(0xFF18181B), RoundedCornerShape(50))
+                .border(1.dp, if (au) Color(0x24FFFFFF) else Color(0xFF2C2C30), RoundedCornerShape(50)).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { (t, icon, label) ->
                 val sel = t != null && m.tab == t
                 val click = { if (t == null) m.go(Screen.Search) else m.tab = t }
                 if (sel) Row(
-                    Modifier.weight(1.6f).height(48.dp).clip(RoundedCornerShape(50)).background(Color.White).clickable { click() },
+                    Modifier.weight(1.6f).height(48.dp).clip(RoundedCornerShape(50))
+                        .then(if (au) Modifier.background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(C.AuA, C.AuB))) else Modifier.background(Color.White))
+                        .clickable { click() },
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(icon, contentDescription = label, tint = Color.Black, modifier = Modifier.size(20.dp))
+                    val on = if (au) Color(0xFF1A0A05) else Color.Black
+                    Icon(icon, contentDescription = label, tint = on, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(label, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(label, color = on, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 } else Column(
                     Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(50)).clickable { click() },
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
                 ) {
-                    Icon(icon, contentDescription = label, tint = Color(0xFF9A9AA0), modifier = Modifier.size(22.dp))
-                    Text(label, color = Color(0xFF6E6E74), fontSize = 10.sp, maxLines = 1)
+                    Icon(icon, contentDescription = label, tint = if (au) Color(0xFFA7A4B5) else Color(0xFF9A9AA0), modifier = Modifier.size(22.dp))
+                    Text(label, color = if (au) Color(0xFF8E8B9C) else Color(0xFF6E6E74), fontSize = 10.sp, maxLines = 1)
                 }
             }
         }

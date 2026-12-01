@@ -149,9 +149,9 @@ fun SettingsScreen(m: AppModel) {
         item { SettingRow("Gérer les catégories", "Tout sélectionner, supprimer, restaurer") { m.go(Screen.Categories) } }
         if (!m.isTv) item {
             val st = run { m.store.version; m.store.uiStyle }
-            val name = when (st) { "cine" -> "Ciné noir"; "night" -> "Verre nuit"; "amber" -> "Verre ambré"; else -> "Classique" }
-            SettingRow("Style d'affichage", "$name · appuie pour changer (Ciné noir → Verre nuit → Verre ambré → Classique)") {
-                m.store.uiStyle = when (st) { "cine" -> "night"; "night" -> "amber"; "amber" -> "classic"; else -> "cine" }
+            val name = when (st) { "cine" -> "Ciné noir"; "aurora" -> "Aurora"; "night" -> "Verre nuit"; "amber" -> "Verre ambré"; else -> "Classique" }
+            SettingRow("Style d'affichage", "$name · appuie pour changer (Ciné noir → Aurora → Verre nuit → Verre ambré → Classique)") {
+                m.store.uiStyle = when (st) { "cine" -> "aurora"; "aurora" -> "night"; "night" -> "amber"; "amber" -> "classic"; else -> "cine" }
             }
         }
         if (m.isTv) item {

@@ -41,9 +41,14 @@ import coil.compose.AsyncImage
 object C {
     /** Style d'affichage courant (fixé à la racine de l'app, voir LumoApp). */
     var style: String = "classic"
+    /** Ciné noir ou Aurora : même structure d'accueil téléphone (Aurora = nouvelle déco). */
+    val cine: Boolean get() = style == "cine" || style == "aurora"
+    val aurora: Boolean get() = style == "aurora"
+    val AuA = Color(0xFFFF5A36)
+    val AuB = Color(0xFFFFB020)
     val Red = Color(0xFFE11D2E)
-    val Bg: Color get() = when (style) { "night" -> Color(0xFF060B1A); "amber" -> Color(0xFF130B09); else -> Color(0xFF000000) }
-    val Card: Color get() = when (style) { "night" -> Color(0xFF101A33); "amber" -> Color(0xFF26170F); else -> Color(0xFF141414) }
+    val Bg: Color get() = when (style) { "night" -> Color(0xFF060B1A); "amber" -> Color(0xFF130B09); "aurora" -> Color(0xFF08070D); else -> Color(0xFF000000) }
+    val Card: Color get() = when (style) { "night" -> Color(0xFF101A33); "amber" -> Color(0xFF26170F); "aurora" -> Color(0xFF16131F); else -> Color(0xFF141414) }
     val Card2 = Color(0xFF2A2A2A)
     val Text = Color(0xFFFFFFFF)
     val Sub = Color(0xFFB3B3B3)
@@ -405,6 +410,14 @@ fun glassOf(style: String): Glass? = when (style) {
 /** Fond de l'app en style verre : une lueur colorée en haut, puis la couleur de fond. */
 fun Modifier.glassBackground(g: Glass?): Modifier = if (g == null) this.background(C.Bg) else this.background(C.Bg).background(
     androidx.compose.ui.graphics.Brush.radialGradient(listOf(g.glow, Color.Transparent), center = androidx.compose.ui.geometry.Offset(1400f, -200f), radius = 1600f)
+)
+
+/** Style Aurora : lueur violet → orange qui déborde derrière tout l'écran (dégradé simple, pas de flou). */
+fun Modifier.auroraGlow(): Modifier = this.background(
+    androidx.compose.ui.graphics.Brush.radialGradient(
+        listOf(Color(0x8C7A2CFF), Color(0x40FF5A36), Color.Transparent),
+        center = androidx.compose.ui.geometry.Offset(220f, 120f), radius = 1150f
+    )
 )
 
 /** Panneau en verre : dégradé translucide + bordure lumineuse. */
