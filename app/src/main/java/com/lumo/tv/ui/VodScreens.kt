@@ -3,6 +3,8 @@ package com.lumo.tv.ui
 import androidx.compose.ui.focus.onFocusChanged
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -186,6 +188,15 @@ fun MyListScreen(m: AppModel) {
     val vods = m.vods.filter { it.id in favV }
     val series = m.series.filter { it.id in favS }
     val cardW = if (m.isTv) 140.dp else 108.dp
+    val dlCount = if (m.isTv) 0 else com.lumo.tv.Downloads.items.size
+    if (dlCount > 0) Row(
+        Modifier.fillMaxWidth().padding(horizontal = LocalPad.current, vertical = 10.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .background(Color(0xFF17171A)).clickable { m.go(Screen.Downloads) }.padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("⬇  Téléchargements", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text("$dlCount  ›", color = C.Sub, fontSize = 15.sp)
+    }
     if (vods.isEmpty() && series.isEmpty()) { Empty("Ta liste est vide. Ajoute des films et des séries avec le bouton « Ma liste ».") ; return }
     LazyVerticalGrid(GridCells.Adaptive(cardW), Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = LocalPad.current, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         items(vods, key = { "v" + it.id }) { v -> PosterCard(v.name, v.icon, cardW, badge = "FILM", kind = "movie") { m.go(Screen.MovieDetail(v)) } }
@@ -251,6 +262,7 @@ fun MovieDetailScreen(m: AppModel, v0: Vod) {
                     m.toggleFav("vod", v.id)
                 }
                 TrailerButton("movie", v.name, info?.trailer)
+                DownloadMovieButton(m, v, info?.duration)
                 if (!m.isTv) SendToTvButton(m) {
                     org.json.JSONObject().put("type", "play_vod").put("id", v.id).put("title", v.name).put("img", v.icon).put("ext", v.ext)
                 }
@@ -356,6 +368,9 @@ fun SeriesDetailScreen(m: AppModel, s: Series) {
                     }
                 }
                 val eps = i.episodes[season].orEmpty()
+                if (!m.isTv && eps.isNotEmpty()) item {
+                    Box(Modifier.padding(horizontal = pad, vertical = 4.dp)) { DownloadSeasonButton(m, s, eps, if (season == 0) "Spécial" else "Saison $season") }
+                }
                 itemsIndexed(eps, key = { _, e -> e.id }) { idx, e ->
                     val p = progress.firstOrNull { it.itemId == e.id }
                     FocusBox(modifier = Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 4.dp), scale = 1.02f, onClick = {
@@ -391,6 +406,7 @@ fun SeriesDetailScreen(m: AppModel, s: Series) {
                                 if (sub.isNotBlank()) Text(sub, color = C.Dim, fontSize = 12.sp)
                                 if (m.isTv && e.plot.isNotBlank()) Text(e.plot, color = C.Sub, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
+                            EpisodeDownloadIcon(m, s, e)
                         }
                     }
                 }

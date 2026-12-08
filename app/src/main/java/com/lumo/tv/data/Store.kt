@@ -83,6 +83,11 @@ class Store(context: Context) {
         get() = try { Account.fromJson(JSONObject(prefs.getString("account", "") ?: "")) } catch (e: Exception) { null }
         set(v) { prefs.edit().putString("account", v?.toJson()?.toString() ?: "").apply(); version++ }
 
+    /** Téléchargements : seulement en Wi-Fi (activé par défaut, pour ne pas vider le forfait). */
+    var dlWifiOnly: Boolean
+        get() = prefs.getBoolean("dlWifiOnly", true)
+        set(v) { prefs.edit().putBoolean("dlWifiOnly", v).apply(); version++ }
+
     /** Style d'affichage (téléphone) : "cine" (Ciné noir), "night" (verre bleu nuit), "amber" (verre ambré), "classic" (d'origine). */
     var uiStyle: String
         get() = prefs.getString("uiStyle", "cine") ?: "cine"

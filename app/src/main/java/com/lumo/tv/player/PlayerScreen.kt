@@ -289,10 +289,13 @@ fun PlayerScreen(m: AppModel, start: Playable) {
             val s = down?.takeIf { it.first == p }?.second ?: p.list[p.index]
             Resolved(client.liveUrl(s.id, if (useHls) "m3u8" else "ts"), s.name, "En direct", null, true)
         }
-        is Playable.Movie -> Resolved(client.vodUrl(p.vod.id, p.vod.ext), p.vod.name, "", "vod_${p.vod.id}", false)
+        // Téléchargé sur le téléphone ? On lit le fichier (marche sans Internet)
+        is Playable.Movie -> Resolved(com.lumo.tv.Downloads.localPath("vod_${p.vod.id}")?.let { android.net.Uri.fromFile(java.io.File(it)).toString() }
+            ?: client.vodUrl(p.vod.id, p.vod.ext), p.vod.name, "", "vod_${p.vod.id}", false)
         is Playable.Ep -> {
             val e = p.episodes[p.index]
-            Resolved(client.episodeUrl(e.id, e.ext), p.series.name, "S${e.season} É${e.num}${com.lumo.tv.data.cleanEpisodeTitle(e.title, p.series.name).let { t -> if (t.isNotBlank()) " · " + t else "" }}", "ep_${e.id}", false)
+            Resolved(com.lumo.tv.Downloads.localPath("ep_${e.id}")?.let { android.net.Uri.fromFile(java.io.File(it)).toString() }
+                ?: client.episodeUrl(e.id, e.ext), p.series.name, "S${e.season} É${e.num}${com.lumo.tv.data.cleanEpisodeTitle(e.title, p.series.name).let { t -> if (t.isNotBlank()) " · " + t else "" }}", "ep_${e.id}", false)
         }
         is Playable.Replay -> Resolved(client.timeshiftUrl(p.stream.id, p.entry), p.entry.title, "${p.stream.name} · Rattrapage", null, false)
     }
@@ -300,7 +303,8 @@ fun PlayerScreen(m: AppModel, start: Playable) {
     val player = remember {
         val ds = OkHttpDataSource.Factory(m.mediaHttp).setUserAgent(USER_AGENT)
         ExoPlayer.Builder(context, SyncRenderersFactory(context))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(ds))
+            // DefaultDataSource : lit aussi les fichiers téléchargés (file://), le réseau passe par OkHttp
+            .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(context, ds)))
             .build()
             .apply {
                 playWhenReady = true

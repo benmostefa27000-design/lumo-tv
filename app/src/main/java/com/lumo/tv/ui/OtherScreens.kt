@@ -148,6 +148,14 @@ fun SettingsScreen(m: AppModel) {
         }
         item { SettingRow("Gérer les catégories", "Tout sélectionner, supprimer, restaurer") { m.go(Screen.Categories) } }
         if (!m.isTv) item {
+            val n = com.lumo.tv.Downloads.items.size
+            SettingRow("Téléchargements", if (n == 0) "Films et épisodes à regarder sans Internet" else "$n élément(s) · ${com.lumo.tv.Downloads.human(com.lumo.tv.Downloads.usedBytes())}") { m.go(Screen.Downloads) }
+        }
+        if (!m.isTv) item {
+            val w = run { m.store.version; m.store.dlWifiOnly }
+            SettingRow("Télécharger seulement en Wi-Fi", if (w) "Oui (ton forfait est préservé)" else "Non : aussi en 4G/5G") { m.store.dlWifiOnly = !w }
+        }
+        if (!m.isTv) item {
             val st = run { m.store.version; m.store.uiStyle }
             val name = when (st) { "cine" -> "Ciné noir"; "aurora" -> "Aurora"; "night" -> "Verre nuit"; "amber" -> "Verre ambré"; else -> "Classique" }
             SettingRow("Style d'affichage", "$name · appuie pour changer (Ciné noir → Aurora → Verre nuit → Verre ambré → Classique)") {

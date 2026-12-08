@@ -1,0 +1,366 @@
+package com.lumo.tv
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Téléchargements hors ligne (téléphone).
+ * Qualités : "orig" (fichier d'origine), "light" (720p ≈ 1 Go/h), "xlight" (480p ≈ 0,5 Go/h).
+ * Les versions légères sont d'abord téléchargées, puis recompressées sur le téléphone (Media3 Transformer).
+ */
+data class DlItem(
+    val key: String,          // "vod_123" ou "ep_456" (même clé que la progression de lecture)
+    val kind: String,         // "movie" | "episode"
+    val itemId: String,       // id du film ou de l'épisode
+    val title: String,        // titre du film / de la série
+    val subtitle: String,     // "S1 É3 · Titre" pour un épisode
+    val img: String,
+    val ext: String,
+    val url: String,          // adresse du flux d'origine
+    val quality: String,
+    val state: String = "queued",   // queued | downloading | compressing | done | error
+    val progress: Float = 0f,
+    val bytes: Long = 0,
+    val path: String = "",
+    val error: String = "",
+    val note: String = "",
+    // Épisode : de quoi relancer la lecture hors ligne
+    val seriesId: String = "",
+    val season: Int = 0,
+    val num: Int = 0,
+    val epTitle: String = "",
+    val added: Long = System.currentTimeMillis()
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("key", key); put("kind", kind); put("itemId", itemId); put("title", title); put("subtitle", subtitle)
+        put("img", img); put("ext", ext); put("url", url); put("quality", quality); put("state", state)
+        put("progress", progress.toDouble()); put("bytes", bytes); put("path", path); put("error", error); put("note", note)
+        put("seriesId", seriesId); put("season", season); put("num", num); put("epTitle", epTitle); put("added", added)
+    }
+
+    companion object {
+        fun from(o: JSONObject) = DlItem(
+            o.optString("key"), o.optString("kind"), o.optString("itemId"), o.optString("title"), o.optString("subtitle"),
+            o.optString("img"), o.optString("ext"), o.optString("url"), o.optString("quality"), o.optString("state"),
+            o.optDouble("progress", 0.0).toFloat(), o.optLong("bytes"), o.optString("path"), o.optString("error"), o.optString("note"),
+            o.optString("seriesId"), o.optInt("season"), o.optInt("num"), o.optString("epTitle"), o.optLong("added")
+        )
+    }
+}
+
+object Downloads {
+    const val CHANNEL = "downloads"
+    private const val FILE = "downloads.json"
+    private lateinit var app: Context
+    val lock = Mutex()   // un seul téléchargement à la fois (les fournisseurs IPTV limitent les connexions)
+    val http: OkHttpClient by lazy {
+        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).followRedirects(true).build()
+    }
+
+    /** Liste observée par l'interface (mise à jour depuis le travail en arrière-plan). */
+    var items by mutableStateOf<List<DlItem>>(emptyList())
+        private set
+
+    fun init(ctx: Context) {
+        if (::app.isInitialized) return
+        app = ctx.applicationContext
+        items = try {
+            val f = File(app.filesDir, FILE)
+            if (f.exists()) JSONArray(f.readText()).let { a -> (0 until a.length()).map { DlItem.from(a.getJSONObject(it)) } } else emptyList()
+        } catch (_: Exception) { emptyList() }
+        // Une appli fermée en plein travail : ces éléments reprendront (WorkManager les relance)
+        if (Build.VERSION.SDK_INT >= 26) {
+            val nm = app.getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(NotificationChannel(CHANNEL, "Téléchargements", NotificationManager.IMPORTANCE_LOW))
+        }
+    }
+
+    fun dir(): File = (app.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(app.filesDir, "movies")).also { it.mkdirs() }
+
+    @Synchronized
+    private fun save() {
+        try {
+            val a = JSONArray(); items.forEach { a.put(it.toJson()) }
+            File(app.filesDir, FILE).writeText(a.toString())
+        } catch (_: Exception) { }
+    }
+
+    @Synchronized
+    fun update(key: String, f: (DlItem) -> DlItem) {
+        items = items.map { if (it.key == key) f(it) else it }
+        save()
+    }
+
+    fun get(key: String) = items.firstOrNull { it.key == key }
+
+    /** Fichier local prêt à lire pour cette clé (null s'il n'existe pas). */
+    fun localPath(key: String): String? = get(key)?.takeIf { it.state == "done" && it.path.isNotBlank() && File(it.path).exists() }?.path
+
+    fun usedBytes(): Long = items.filter { it.state == "done" }.sumOf { it.bytes }
+
+    fun freeBytes(): Long = try { dir().usableSpace } catch (_: Exception) { 0L }
+
+    /** Ajoute à la file et lance le travail. */
+    fun enqueue(item: DlItem, wifiOnly: Boolean) {
+        synchronized(this) {
+            items = items.filterNot { it.key == item.key } + item.copy(state = "queued", progress = 0f, error = "")
+            save()
+        }
+        val req = OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setInputData(workDataOf("key" to item.key))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED).build())
+            .addTag("lumo-dl")
+            .build()
+        WorkManager.getInstance(app).enqueueUniqueWork("dl_" + item.key, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** Annule (si en cours) et supprime le fichier. */
+    fun remove(key: String) {
+        WorkManager.getInstance(app).cancelUniqueWork("dl_$key")
+        val it = get(key)
+        it?.path?.takeIf { p -> p.isNotBlank() }?.let { p -> File(p).delete() }
+        File(dir(), "$key.part").delete(); File(dir(), "$key.src").delete(); File(dir(), "$key.tmp.mp4").delete()
+        synchronized(this) { items = items.filterNot { x -> x.key == key }; save() }
+    }
+
+    fun retry(key: String, wifiOnly: Boolean) { get(key)?.let { enqueue(it, wifiOnly) } }
+
+    /** Taille du fichier d'origine (en-tête HTTP), ou -1 si le serveur ne la donne pas. */
+    suspend fun remoteSize(url: String): Long = withContext(Dispatchers.IO) {
+        try {
+            http.newCall(Request.Builder().url(url).head().build()).execute().use { r ->
+                r.header("Content-Length")?.toLongOrNull()?.takeIf { r.isSuccessful } ?: -1L
+            }.let { s ->
+                if (s > 0) s else http.newCall(Request.Builder().url(url).header("Range", "bytes=0-0").build()).execute().use { r ->
+                    r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L
+                }
+            }
+        } catch (_: Exception) { -1L }
+    }
+
+    /** Durée en secondes depuis le texte « 01:52:00 » (ou « 112 » minutes). */
+    fun durationSecs(d: String?): Int {
+        if (d.isNullOrBlank()) return 0
+        val p = d.split(":").mapNotNull { it.trim().toIntOrNull() }
+        return when { p.size >= 3 -> p[0] * 3600 + p[1] * 60 + p[2]; p.size == 2 -> p[0] * 3600 + p[1] * 60; p.size == 1 -> p[0] * 60; else -> 0 }
+    }
+
+    // Débits visés (vidéo + son) pour les versions légères
+    const val LIGHT_BPS = 2_000_000 + 128_000
+    const val XLIGHT_BPS = 1_000_000 + 96_000
+
+    /** Estimation de taille pour une qualité (octets, -1 si inconnu). */
+    fun estimate(quality: String, origBytes: Long, secs: Int): Long {
+        if (quality == "orig") return origBytes
+        val bps = if (quality == "light") LIGHT_BPS else XLIGHT_BPS
+        val est = if (secs > 0) secs.toLong() * bps / 8 else -1L
+        return when {
+            est <= 0 -> -1L
+            origBytes in 1..est -> origBytes   // déjà plus léger que la cible : on garde l'original
+            else -> est
+        }
+    }
+
+    fun human(b: Long): String = when {
+        b <= 0 -> "taille inconnue"
+        b >= 1_000_000_000L -> "%.1f Go".format(b / 1e9).replace('.', ',')
+        else -> "${(b / 1_000_000L).coerceAtLeast(1)} Mo"
+    }
+
+    fun qualityName(q: String) = when (q) { "light" -> "Léger (720p)"; "xlight" -> "Très léger (480p)"; else -> "Original" }
+}
+
+/** Travail en arrière-plan : télécharge, puis recompresse si besoin. */
+class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+
+    private val nid get() = 4000 + (inputData.getString("key") ?: "").hashCode().and(0xFFF)
+
+    private fun info(title: String, text: String, pct: Int): ForegroundInfo {
+        val n = NotificationCompat.Builder(applicationContext, Downloads.CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title).setContentText(text)
+            .setOnlyAlertOnce(true).setOngoing(true)
+            .setProgress(100, pct.coerceIn(0, 100), pct < 0)
+            .build()
+        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(nid, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else ForegroundInfo(nid, n)
+    }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo = info("Lumo", "Téléchargement…", -1)
+
+    override suspend fun doWork(): Result {
+        Downloads.init(applicationContext)
+        val key = inputData.getString("key") ?: return Result.failure()
+        val item0 = Downloads.get(key) ?: return Result.failure()
+        return Downloads.lock.withLock {
+            val label = if (item0.kind == "episode") "${item0.title} · ${item0.subtitle}" else item0.title
+            try { setForeground(info(label, "Téléchargement…", 0)) } catch (_: Exception) { }
+            try {
+                val dir = Downloads.dir()
+                val src = File(dir, "$key.src")
+                // 1) Téléchargement (reprend là où il s'était arrêté)
+                if (!src.exists()) {
+                    val part = File(dir, "$key.part")
+                    download(item0.url, part) { done, total ->
+                        val p = if (total > 0) done.toFloat() / total else 0f
+                        Downloads.update(key) { it.copy(state = "downloading", progress = p, bytes = done) }
+                        try { setForegroundAsync(info(label, "Téléchargement · ${(p * 100).toInt()} %", (p * 100).toInt())) } catch (_: Exception) { }
+                    }
+                    part.renameTo(src)
+                }
+                // 2) Recompression si une version légère est demandée et utile
+                val q = item0.quality
+                val height = if (q == "light") 720 else 480
+                val bps = if (q == "light") Downloads.LIGHT_BPS else Downloads.XLIGHT_BPS
+                val finalFile = File(dir, "$key.${if (q == "orig") item0.ext.ifBlank { "mp4" } else "mp4"}")
+                var note = ""
+                if (q == "orig") {
+                    src.renameTo(finalFile)
+                } else {
+                    Downloads.update(key) { it.copy(state = "compressing", progress = 0f) }
+                    val tmp = File(dir, "$key.tmp.mp4")
+                    val ok = try {
+                        transcode(src, tmp, height, bps - 128_000) { p ->
+                            Downloads.update(key) { it.copy(state = "compressing", progress = p) }
+                            try { setForegroundAsync(info(label, "Compression · ${(p * 100).toInt()} %", (p * 100).toInt())) } catch (_: Exception) { }
+                        }
+                        true
+                    } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; false }
+                    if (ok && tmp.length() in 1 until src.length()) {
+                        src.delete(); tmp.renameTo(finalFile)
+                    } else {
+                        // Compression impossible (son AC3/DTS non lisible par le téléphone, etc.) ou inutile : on garde l'original
+                        tmp.delete()
+                        val orig = File(dir, "$key.${item0.ext.ifBlank { "mkv" }}")
+                        src.renameTo(orig)
+                        Downloads.update(key) { it.copy(path = orig.absolutePath) }
+                        note = if (ok) "Déjà léger : gardé tel quel" else "Compression impossible sur ce téléphone : gardé en qualité d'origine"
+                    }
+                }
+                val path = Downloads.get(key)?.path?.takeIf { note.isNotBlank() && it.isNotBlank() } ?: finalFile.absolutePath
+                Downloads.update(key) { it.copy(state = "done", progress = 1f, path = path, bytes = File(path).length(), note = note, error = "") }
+                Result.success()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = when {
+                    e.message?.contains("ENOSPC") == true || e.message?.contains("No space") == true -> "Plus de place sur le téléphone"
+                    e is HttpError -> "Le serveur a refusé (${e.code}). Arrête la lecture en cours et réessaie."
+                    else -> "Connexion interrompue"
+                }
+                Downloads.update(key) { it.copy(state = "error", error = msg) }
+                if (runAttemptCount < 3 && e !is HttpError) Result.retry() else Result.failure()
+            }
+        }
+    }
+
+    class HttpError(val code: Int) : Exception("HTTP $code")
+
+    private suspend fun download(url: String, part: File, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
+        val have = if (part.exists()) part.length() else 0L
+        val req = Request.Builder().url(url).apply { if (have > 0) header("Range", "bytes=$have-") }.build()
+        Downloads.http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw HttpError(r.code)
+            val resumed = r.code == 206
+            val body = r.body ?: throw HttpError(r.code)
+            val total = if (resumed) have + body.contentLength() else body.contentLength()
+            var done = if (resumed) have else 0L
+            FileOutputStream(part, resumed).use { out ->
+                body.byteStream().use { inp ->
+                    val buf = ByteArray(256 * 1024)
+                    var last = 0L
+                    while (true) {
+                        if (isStopped) throw kotlinx.coroutines.CancellationException("stop")
+                        val n = inp.read(buf); if (n < 0) break
+                        out.write(buf, 0, n); done += n
+                        val now = System.currentTimeMillis()
+                        if (now - last > 1000) { last = now; onProgress(done, total) }
+                    }
+                }
+            }
+            onProgress(done, total)
+        }
+    }
+
+    /** Recompression H.264 + AAC à la hauteur demandée (le travail se fait sur le fil principal, comme Media3 le demande). */
+    private suspend fun transcode(input: File, output: File, height: Int, videoBps: Int, onProgress: (Float) -> Unit) = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            val ctx = applicationContext
+            val h = Handler(Looper.getMainLooper())
+            val enc = DefaultEncoderFactory.Builder(ctx)
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBps).build())
+                .setEnableFallback(true)
+                .build()
+            val t = Transformer.Builder(ctx)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(enc)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) { if (cont.isActive) cont.resume(Unit) }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        if (cont.isActive) cont.resumeWithException(exportException)
+                    }
+                })
+                .build()
+            val edited = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(input)))
+                .setEffects(Effects(listOf(), listOf(Presentation.createForHeight(height))))
+                .build()
+            t.start(edited, output.absolutePath)
+            val holder = ProgressHolder()
+            val tick = object : Runnable {
+                override fun run() {
+                    if (!cont.isActive) return
+                    if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress / 100f)
+                    h.postDelayed(this, 1000)
+                }
+            }
+            h.post(tick)
+            cont.invokeOnCancellation { h.post { h.removeCallbacks(tick); try { t.cancel() } catch (_: Exception) { } } }
+        }
+    }
+}

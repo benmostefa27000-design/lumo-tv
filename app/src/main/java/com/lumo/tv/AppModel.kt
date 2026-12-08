@@ -37,6 +37,8 @@ sealed interface Screen {
     data class ChannelGuide(val stream: LiveStream, val list: List<LiveStream>) : Screen
     data class Player(val item: Playable) : Screen
     data object Search : Screen
+    /** Films et épisodes téléchargés sur le téléphone. */
+    data object Downloads : Screen
     /** Guide TV en grille (chaînes × heures) pour une liste de chaînes. */
     data class TvGuide(val list: List<LiveStream>, val title: String) : Screen
     data object Sport : Screen
@@ -463,6 +465,18 @@ class AppModel(private val context: Context) {
         scope.launch(Dispatchers.IO) {
             try { sync.apply(sk, c) } catch (_: Exception) { }
         }
+    }
+
+    // ---------- Téléchargements (téléphone) ----------
+    fun dlForVod(v: Vod): DlItem? {
+        val c = client ?: return null
+        return DlItem("vod_${v.id}", "movie", v.id, v.name, "", v.icon, v.ext, c.vodUrl(v.id, v.ext), "orig")
+    }
+    fun dlForEp(s: Series, e: Episode): DlItem? {
+        val c = client ?: return null
+        val t = com.lumo.tv.data.cleanEpisodeTitle(e.title, s.name)
+        return DlItem("ep_${e.id}", "episode", e.id, s.name, "S${e.season} É${e.num}" + (if (t.isNotBlank()) " · $t" else ""),
+            e.img.ifBlank { s.cover }, e.ext, c.episodeUrl(e.id, e.ext), "orig", seriesId = s.id, season = e.season, num = e.num, epTitle = e.title)
     }
 
     fun isFav(kind: String, id: String): Boolean { store.version; return id in store.favs(pid, kind) }

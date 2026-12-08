@@ -75,6 +75,7 @@ fun LumoApp(m: AppModel) {
                 is Screen.ChannelGuide -> ChannelGuideScreen(m, s.stream, s.list)
                 is Screen.Player -> PlayerScreen(m, s.item)
                 Screen.Search -> SearchScreen(m)
+                Screen.Downloads -> DownloadsScreen(m)
                 is Screen.TvGuide -> GuideGridScreen(m, s.list, s.title)
                 Screen.Sport -> SportScreen(m)
                 Screen.Categories -> CategoriesScreen(m)
@@ -519,6 +520,7 @@ private fun PhoneTopBar(m: AppModel) {
             Spacer(Modifier.width(8.dp))
             Text("lumo", color = Color(0xFFF5F2EC), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
             Spacer(Modifier.weight(1f))
+            DownloadsShortcut(m)
             IconFocus(Icons.Default.Settings, "Réglages", tint = Color(0xFFDADADA)) { m.tab = Tab.Settings }
             ProfileBadge(m) { m.openProfiles() }
         }
@@ -529,6 +531,7 @@ private fun PhoneTopBar(m: AppModel) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("LUMO", color = Color(0xFFFF2D3C), fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 5.sp)
             Spacer(Modifier.weight(1f))
+            DownloadsShortcut(m)
             IconFocus(Icons.Default.Settings, "Réglages", tint = Color(0xFFDADADA)) { m.tab = Tab.Settings }
             ProfileBadge(m) { m.openProfiles() }
         }
@@ -545,6 +548,7 @@ private fun PhoneTopBar(m: AppModel) {
             Modifier.background(Color(0x26FFFFFF), RoundedCornerShape(50)).border(0.5.dp, Color(0x33FFFFFF), RoundedCornerShape(50)).padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            DownloadsShortcut(m)
             IconFocus(Icons.Default.Search, "Rechercher") { m.go(Screen.Search) }
             ProfileBadge(m) { m.openProfiles() }
             Spacer(Modifier.width(4.dp))
