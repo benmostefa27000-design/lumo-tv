@@ -266,104 +266,135 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         return Downloads.lock.withLock {
             // Déjà fait par un autre travail (qui enchaîne la file) ?
             if (Downloads.get(first)?.state == "done") return@withLock Result.success()
-            var r = processOne(first)
-            // Tant qu'on est actif, on enchaîne les autres éléments en attente (évite les coupures en arrière-plan)
-            while (r == Result.success() && !isStopped) {
-                val next = Downloads.items.firstOrNull { it.state == "queued" && it.key != first } ?: break
-                if (processOne(next.key) != Result.success()) break
+            // Garde le Wi-Fi et le processeur éveillés pendant le travail (sinon Android ralentit tout écran éteint)
+            val ctx = applicationContext
+            val wifi = try {
+                @Suppress("DEPRECATION")
+                (ctx.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+                    .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lumo:dl").apply { setReferenceCounted(false); acquire() }
+            } catch (_: Exception) { null }
+            val wake = try {
+                (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "lumo:dl").apply { setReferenceCounted(false); acquire(8 * 3600_000L) }
+            } catch (_: Exception) { null }
+            try { pipeline(first) } finally {
+                try { wifi?.release() } catch (_: Exception) { }
+                try { wake?.release() } catch (_: Exception) { }
             }
-            r
         }
     }
 
-    private suspend fun processOne(key: String): Result {
-        // Garde le Wi-Fi et le processeur éveillés pendant le travail (sinon Android ralentit tout écran éteint)
-        val ctx = applicationContext
-        val wifi = try {
-            @Suppress("DEPRECATION")
-            (ctx.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
-                .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lumo:dl").apply { setReferenceCounted(false); acquire() }
-        } catch (_: Exception) { null }
-        val wake = try {
-            (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
-                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "lumo:dl").apply { setReferenceCounted(false); acquire(6 * 3600_000L) }
-        } catch (_: Exception) { null }
-        try { return processLocked(key) } finally {
-            try { wifi?.release() } catch (_: Exception) { }
-            try { wake?.release() } catch (_: Exception) { }
+    /**
+     * Chaîne de travail : les téléchargements s'enchaînent d'un côté, les compressions de l'autre, EN MÊME TEMPS
+     * (la compression d'un film tourne pendant que le suivant se télécharge).
+     */
+    private suspend fun pipeline(first: String): Result {
+        var firstFailed: Exception? = null
+        kotlinx.coroutines.coroutineScope {
+            val toCompress = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val compressor = launch { for (k in toCompress) compressOne(k) }
+            var key: String? = first
+            val seen = HashSet<String>()
+            while (key != null && !isStopped) {
+                seen.add(key)
+                try {
+                    if (downloadOne(key)) toCompress.send(key)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                } catch (e: Exception) { if (key == first) firstFailed = e }
+                key = Downloads.items.firstOrNull { it.state == "queued" && it.key !in seen }?.key
+                    // Un élément resté « à compresser » (appli fermée en route) : on le reprend aussi
+                    ?: Downloads.items.firstOrNull { it.state == "waitcompress" && it.key !in seen }?.key
+            }
+            toCompress.close()
+            compressor.join()
+        }
+        if (isStopped) throw kotlinx.coroutines.CancellationException("stop")
+        val e = firstFailed ?: return Result.success()
+        return if (runAttemptCount < 3 && e !is HttpError) Result.retry() else Result.failure()
+    }
+
+    private fun labelOf(d: DlItem) = if (d.kind == "episode") "${d.title} · ${d.subtitle}" else d.title
+
+    /** Étape 1 : télécharge. Renvoie true s'il faut ensuite compresser. */
+    private suspend fun downloadOne(key: String): Boolean {
+        val item0 = Downloads.get(key) ?: return false
+        val label = labelOf(item0)
+        try { setForeground(info(label, "Téléchargement…", 0)) } catch (_: Exception) { }
+        val dir = Downloads.dir()
+        val src = File(dir, "$key.src")
+        try {
+            if (!src.exists()) {
+                val part = File(dir, "$key.part")
+                download(item0.url, part, alive = { Downloads.get(key) != null }) { done, total, speed ->
+                    val p = if (total > 0) done.toFloat() / total else 0f
+                    Downloads.update(key) { it.copy(state = "downloading", progress = p, bytes = done, speed = speed, total = total) }
+                    try { setForegroundAsync(info(label, "Téléchargement · ${(p * 100).toInt()} % · ${Downloads.speedText(speed)}", (p * 100).toInt())) } catch (_: Exception) { }
+                }
+                part.renameTo(src)
+            }
+            if (item0.quality == "orig") {
+                val finalFile = File(dir, "$key.${item0.ext.ifBlank { "mp4" }}")
+                src.renameTo(finalFile)
+                Downloads.update(key) { it.copy(state = "done", progress = 1f, path = finalFile.absolutePath, bytes = finalFile.length(), speed = 0, error = "", note = "") }
+                return false
+            }
+            Downloads.update(key) { it.copy(state = "waitcompress", progress = 0f, speed = 0) }
+            return true
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Removed) {
+            listOf("$key.part", "$key.part.map", "$key.src", "$key.tmp.mp4").forEach { File(dir, it).delete() }
+            return false
+        } catch (e: Exception) {
+            val msg = when {
+                e.message?.contains("ENOSPC") == true || e.message?.contains("No space") == true -> "Plus de place sur le téléphone"
+                e is HttpError -> "Le serveur a refusé (${e.code}). Arrête la lecture en cours et réessaie."
+                else -> "Connexion interrompue"
+            }
+            Downloads.update(key) { it.copy(state = "error", error = msg, speed = 0) }
+            throw e
         }
     }
 
-    private suspend fun processLocked(key: String): Result {
-        val item0 = Downloads.get(key) ?: return Result.failure()
-        return run {
-            val label = if (item0.kind == "episode") "${item0.title} · ${item0.subtitle}" else item0.title
-            try { setForeground(info(label, "Téléchargement…", 0)) } catch (_: Exception) { }
-            try {
-                val dir = Downloads.dir()
-                val src = File(dir, "$key.src")
-                // 1) Téléchargement (reprend là où il s'était arrêté)
-                if (!src.exists()) {
-                    val part = File(dir, "$key.part")
-                    download(item0.url, part, alive = { Downloads.get(key) != null }) { done, total, speed ->
-                        val p = if (total > 0) done.toFloat() / total else 0f
-                        Downloads.update(key) { it.copy(state = "downloading", progress = p, bytes = done, speed = speed, total = total) }
-                        try { setForegroundAsync(info(label, "Téléchargement · ${(p * 100).toInt()} % · ${Downloads.speedText(speed)}", (p * 100).toInt())) } catch (_: Exception) { }
-                    }
-                    part.renameTo(src)
+    /** Étape 2 : recompression HEVC (si elle échoue, on garde l'original avec une note). */
+    private suspend fun compressOne(key: String) {
+        val item0 = Downloads.get(key) ?: return
+        val label = labelOf(item0)
+        val dir = Downloads.dir()
+        val src = File(dir, "$key.src")
+        if (!src.exists()) return
+        val q = item0.quality
+        val height = if (q == "light") 720 else 540
+        val bps = if (q == "light") Downloads.LIGHT_BPS else Downloads.XLIGHT_BPS
+        val finalFile = File(dir, "$key.mp4")
+        val tmp = File(dir, "$key.tmp.mp4")
+        try {
+            Downloads.update(key) { it.copy(state = "compressing", progress = 0f, etaSec = 0) }
+            val ok = try {
+                val t0 = System.currentTimeMillis()
+                transcode(src, tmp, height, bps - 128_000, alive = { Downloads.get(key) != null }) { p ->
+                    val el = (System.currentTimeMillis() - t0) / 1000
+                    val eta = if (p > 0.02f) (el * (1 - p) / p).toLong() else 0L
+                    Downloads.update(key) { it.copy(state = "compressing", progress = p, etaSec = eta) }
+                    val txt = "Compression · ${(p * 100).toInt()} %" + (if (eta > 0) " · ${Downloads.secsText(eta)}" else "")
+                    try { setForegroundAsync(info(label, txt, (p * 100).toInt())) } catch (_: Exception) { }
                 }
-                // 2) Recompression si une version légère est demandée et utile
-                val q = item0.quality
-                val height = if (q == "light") 720 else 540
-                val bps = if (q == "light") Downloads.LIGHT_BPS else Downloads.XLIGHT_BPS
-                val finalFile = File(dir, "$key.${if (q == "orig") item0.ext.ifBlank { "mp4" } else "mp4"}")
-                var note = ""
-                if (q == "orig") {
-                    src.renameTo(finalFile)
-                } else {
-                    Downloads.update(key) { it.copy(state = "compressing", progress = 0f) }
-                    val tmp = File(dir, "$key.tmp.mp4")
-                    val ok = try {
-                        val t0 = System.currentTimeMillis()
-                        transcode(src, tmp, height, bps - 128_000, alive = { Downloads.get(key) != null }) { p ->
-                            val el = (System.currentTimeMillis() - t0) / 1000
-                            val eta = if (p > 0.02f) (el * (1 - p) / p).toLong() else 0L
-                            Downloads.update(key) { it.copy(state = "compressing", progress = p, etaSec = eta) }
-                            val txt = "Compression · ${(p * 100).toInt()} %" + (if (eta > 0) " · ${Downloads.secsText(eta)}" else "")
-                            try { setForegroundAsync(info(label, txt, (p * 100).toInt())) } catch (_: Exception) { }
-                        }
-                        true
-                    } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException || e is Removed) throw e; false }
-                    if (ok && tmp.length() in 1 until src.length()) {
-                        src.delete(); tmp.renameTo(finalFile)
-                    } else {
-                        // Compression impossible (son AC3/DTS non lisible par le téléphone, etc.) ou inutile : on garde l'original
-                        tmp.delete()
-                        val orig = File(dir, "$key.${item0.ext.ifBlank { "mkv" }}")
-                        src.renameTo(orig)
-                        Downloads.update(key) { it.copy(path = orig.absolutePath) }
-                        note = if (ok) "Déjà léger : gardé tel quel" else "Compression impossible sur ce téléphone : gardé en qualité d'origine"
-                    }
-                }
-                val path = Downloads.get(key)?.path?.takeIf { note.isNotBlank() && it.isNotBlank() } ?: finalFile.absolutePath
-                Downloads.update(key) { it.copy(state = "done", progress = 1f, path = path, bytes = File(path).length(), note = note, error = "") }
-                Result.success()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Removed) {
-                // Supprimé pendant le travail : on nettoie et on passe à la suite
-                val dir = Downloads.dir()
-                listOf("$key.part", "$key.part.map", "$key.src", "$key.tmp.mp4").forEach { File(dir, it).delete() }
-                Result.success()
-            } catch (e: Exception) {
-                val msg = when {
-                    e.message?.contains("ENOSPC") == true || e.message?.contains("No space") == true -> "Plus de place sur le téléphone"
-                    e is HttpError -> "Le serveur a refusé (${e.code}). Arrête la lecture en cours et réessaie."
-                    else -> "Connexion interrompue"
-                }
-                Downloads.update(key) { it.copy(state = "error", error = msg) }
-                if (runAttemptCount < 3 && e !is HttpError) Result.retry() else Result.failure()
+                true
+            } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException || e is Removed) throw e; false }
+            var note = ""
+            val path: String
+            if (ok && tmp.length() in 1 until src.length()) {
+                src.delete(); tmp.renameTo(finalFile); path = finalFile.absolutePath
+            } else {
+                // Compression impossible (son AC3/DTS non lisible par le téléphone, etc.) ou inutile : on garde l'original
+                tmp.delete()
+                val orig = File(dir, "$key.${item0.ext.ifBlank { "mkv" }}")
+                src.renameTo(orig); path = orig.absolutePath
+                note = if (ok) "Déjà léger : gardé tel quel" else "Compression impossible sur ce téléphone : gardé en qualité d'origine"
             }
+            Downloads.update(key) { it.copy(state = "done", progress = 1f, path = path, bytes = File(path).length(), note = note, error = "", etaSec = 0) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Removed) {
+            listOf("$key.src", "$key.tmp.mp4").forEach { File(dir, it).delete() }
         }
     }
 

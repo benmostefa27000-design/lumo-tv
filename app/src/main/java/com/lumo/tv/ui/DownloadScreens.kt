@@ -46,6 +46,7 @@ fun DownloadMovieButton(m: AppModel, v: Vod, durationText: String?) {
         null -> "Télécharger"
         "queued" -> "En attente…"
         "downloading" -> "${(d.progress * 100).toInt()} % · ${Downloads.speedText(d.speed)}"
+        "waitcompress" -> "Compression en attente"
         "compressing" -> "Compression ${(d.progress * 100).toInt()} %"
         "done" -> "Téléchargé ✓"
         else -> "Réessayer le téléchargement"
@@ -116,7 +117,7 @@ private fun QualityDialog(m: AppModel, items: List<DlItem>, secs: Int, title: St
         val one = Downloads.remoteSize(items.first().url)
         value = if (one > 0) one * items.size else -1L
     }
-    var q by remember { mutableStateOf("light") }
+    var q by remember { mutableStateOf("orig") }   // Original par défaut : prêt en quelques minutes
     var wifi by remember { mutableStateOf(m.store.dlWifiOnly) }
     val free = remember { Downloads.freeBytes() }
     val many = items.size > 1
@@ -132,7 +133,7 @@ private fun QualityDialog(m: AppModel, items: List<DlItem>, secs: Int, title: St
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(
-                    Triple("orig", "Original", "Qualité maximale, le plus lourd"),
+                    Triple("orig", "Original", "Qualité maximale, prêt en quelques minutes"),
                     Triple("light", "Haute qualité · 720p", "Très bonne image, ≈ 480 Mo par heure"),
                     Triple("xlight", "Compact · 540p", "Bonne image, ≈ 290 Mo par heure")
                 ).forEach { (id, name, hint) ->
@@ -225,13 +226,14 @@ private fun DownloadRow(m: AppModel, d: DlItem, onDelete: () -> Unit) {
             val status = when (d.state) {
                 "queued" -> "En attente" + if (m.store.dlWifiOnly) " (Wi-Fi)" else ""
                 "downloading" -> "${(d.progress * 100).toInt()} % · ${Downloads.speedText(d.speed)}" + Downloads.etaText(d).let { if (it.isNotBlank()) " · $it" else "" }
+                "waitcompress" -> "Téléchargé · compression en attente"
                 "compressing" -> "Compression · ${(d.progress * 100).toInt()} %" + (if (d.etaSec > 0) " · ${Downloads.secsText(d.etaSec)}" else " · calcul du temps…")
                 "done" -> "${Downloads.qualityName(d.quality)} · ${Downloads.human(d.bytes)}"
                 else -> d.error.ifBlank { "Erreur" }
             }
             Text(status, color = if (d.state == "error") Color(0xFFFF6B6B) else Color(0xFF9A9A9A), fontSize = 12.sp, maxLines = 2)
             if (d.note.isNotBlank() && done) Text(d.note, color = Color(0xFF7A7A7A), fontSize = 11.sp, maxLines = 2)
-            if (d.state == "downloading" || d.state == "compressing") Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2C2C30))) {
+            if (d.state == "downloading" || d.state == "compressing" || d.state == "waitcompress") Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2C2C30))) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(d.progress.coerceIn(0.01f, 1f)).background(if (d.state == "compressing") Color(0xFFF0997B) else C.Red))
             }
             if (d.state == "error") Text("Réessayer", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
@@ -263,7 +265,7 @@ private fun play(m: AppModel, d: DlItem) {
 @Composable
 fun DownloadsShortcut(m: AppModel) {
     if (m.isTv) return
-    val active = Downloads.items.count { it.state == "downloading" || it.state == "compressing" || it.state == "queued" }
+    val active = Downloads.items.count { it.state == "downloading" || it.state == "compressing" || it.state == "queued" || it.state == "waitcompress" }
     Box(Modifier.size(44.dp).clip(CircleShape).clickable { m.go(Screen.Downloads) }, contentAlignment = Alignment.Center) {
         Text("⬇", color = Color(0xFFDADADA), fontSize = 19.sp)
         if (active > 0) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp).background(C.Red, CircleShape), contentAlignment = Alignment.Center) {
