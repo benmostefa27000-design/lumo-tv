@@ -45,7 +45,7 @@ fun DownloadMovieButton(m: AppModel, v: Vod, durationText: String?) {
     val label = when (d?.state) {
         null -> "Télécharger"
         "queued" -> "En attente…"
-        "downloading" -> "Téléchargement ${(d.progress * 100).toInt()} %"
+        "downloading" -> "${(d.progress * 100).toInt()} % · ${Downloads.speedText(d.speed)}"
         "compressing" -> "Compression ${(d.progress * 100).toInt()} %"
         "done" -> "Téléchargé ✓"
         else -> "Réessayer le téléchargement"
@@ -224,7 +224,7 @@ private fun DownloadRow(m: AppModel, d: DlItem, onDelete: () -> Unit) {
             if (d.subtitle.isNotBlank()) Text(d.subtitle, color = Color(0xFFBDBDBD), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val status = when (d.state) {
                 "queued" -> "En attente" + if (m.store.dlWifiOnly) " (Wi-Fi)" else ""
-                "downloading" -> "Téléchargement · ${(d.progress * 100).toInt()} % · ${Downloads.human(d.bytes)}"
+                "downloading" -> "${(d.progress * 100).toInt()} % · ${Downloads.speedText(d.speed)}" + Downloads.etaText(d).let { if (it.isNotBlank()) " · $it" else "" }
                 "compressing" -> "Compression · ${(d.progress * 100).toInt()} %"
                 "done" -> "${Downloads.qualityName(d.quality)} · ${Downloads.human(d.bytes)}"
                 else -> d.error.ifBlank { "Erreur" }

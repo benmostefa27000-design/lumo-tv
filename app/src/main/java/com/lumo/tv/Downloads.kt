@@ -39,6 +39,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -75,13 +76,15 @@ data class DlItem(
     val season: Int = 0,
     val num: Int = 0,
     val epTitle: String = "",
-    val added: Long = System.currentTimeMillis()
+    val added: Long = System.currentTimeMillis(),
+    val speed: Long = 0,      // octets/seconde pendant le téléchargement
+    val total: Long = 0       // taille totale attendue
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("key", key); put("kind", kind); put("itemId", itemId); put("title", title); put("subtitle", subtitle)
         put("img", img); put("ext", ext); put("url", url); put("quality", quality); put("state", state)
         put("progress", progress.toDouble()); put("bytes", bytes); put("path", path); put("error", error); put("note", note)
-        put("seriesId", seriesId); put("season", season); put("num", num); put("epTitle", epTitle); put("added", added)
+        put("seriesId", seriesId); put("season", season); put("num", num); put("epTitle", epTitle); put("added", added); put("total", total)
     }
 
     companion object {
@@ -89,7 +92,8 @@ data class DlItem(
             o.optString("key"), o.optString("kind"), o.optString("itemId"), o.optString("title"), o.optString("subtitle"),
             o.optString("img"), o.optString("ext"), o.optString("url"), o.optString("quality"), o.optString("state"),
             o.optDouble("progress", 0.0).toFloat(), o.optLong("bytes"), o.optString("path"), o.optString("error"), o.optString("note"),
-            o.optString("seriesId"), o.optInt("season"), o.optInt("num"), o.optString("epTitle"), o.optLong("added")
+            o.optString("seriesId"), o.optInt("season"), o.optInt("num"), o.optString("epTitle"), o.optLong("added"),
+            total = o.optLong("total")
         )
     }
 }
@@ -166,7 +170,7 @@ object Downloads {
         WorkManager.getInstance(app).cancelUniqueWork("dl_$key")
         val it = get(key)
         it?.path?.takeIf { p -> p.isNotBlank() }?.let { p -> File(p).delete() }
-        File(dir(), "$key.part").delete(); File(dir(), "$key.src").delete(); File(dir(), "$key.tmp.mp4").delete()
+        File(dir(), "$key.part").delete(); File(dir(), "$key.part.map").delete(); File(dir(), "$key.src").delete(); File(dir(), "$key.tmp.mp4").delete()
         synchronized(this) { items = items.filterNot { x -> x.key == key }; save() }
     }
 
@@ -220,6 +224,19 @@ object Downloads {
         else -> "${(b / 1_000_000L).coerceAtLeast(1)} Mo"
     }
 
+    fun speedText(bps: Long): String = when {
+        bps <= 0 -> "…"
+        bps >= 1_000_000 -> "%.1f Mo/s".format(bps / 1e6).replace('.', ',')
+        else -> "${(bps / 1000).coerceAtLeast(1)} Ko/s"
+    }
+
+    /** « reste 12 min » d'après la vitesse actuelle. */
+    fun etaText(d: DlItem): String {
+        if (d.speed <= 0 || d.total <= 0) return ""
+        val sec = (d.total - d.bytes).coerceAtLeast(0) / d.speed
+        return when { sec < 60 -> "reste < 1 min"; sec < 3600 -> "reste ${sec / 60} min"; else -> "reste ${sec / 3600} h ${"%02d".format((sec % 3600) / 60)}" }
+    }
+
     fun qualityName(q: String) = when (q) { "light" -> "Haute qualité (720p)"; "xlight" -> "Compact (540p)"; else -> "Original" }
 }
 
@@ -257,6 +274,24 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     private suspend fun processOne(key: String): Result {
+        // Garde le Wi-Fi et le processeur éveillés pendant le travail (sinon Android ralentit tout écran éteint)
+        val ctx = applicationContext
+        val wifi = try {
+            @Suppress("DEPRECATION")
+            (ctx.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+                .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lumo:dl").apply { setReferenceCounted(false); acquire() }
+        } catch (_: Exception) { null }
+        val wake = try {
+            (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "lumo:dl").apply { setReferenceCounted(false); acquire(6 * 3600_000L) }
+        } catch (_: Exception) { null }
+        try { return processLocked(key) } finally {
+            try { wifi?.release() } catch (_: Exception) { }
+            try { wake?.release() } catch (_: Exception) { }
+        }
+    }
+
+    private suspend fun processLocked(key: String): Result {
         val item0 = Downloads.get(key) ?: return Result.failure()
         return run {
             val label = if (item0.kind == "episode") "${item0.title} · ${item0.subtitle}" else item0.title
@@ -267,10 +302,10 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 // 1) Téléchargement (reprend là où il s'était arrêté)
                 if (!src.exists()) {
                     val part = File(dir, "$key.part")
-                    download(item0.url, part, alive = { Downloads.get(key) != null }) { done, total ->
+                    download(item0.url, part, alive = { Downloads.get(key) != null }) { done, total, speed ->
                         val p = if (total > 0) done.toFloat() / total else 0f
-                        Downloads.update(key) { it.copy(state = "downloading", progress = p, bytes = done) }
-                        try { setForegroundAsync(info(label, "Téléchargement · ${(p * 100).toInt()} %", (p * 100).toInt())) } catch (_: Exception) { }
+                        Downloads.update(key) { it.copy(state = "downloading", progress = p, bytes = done, speed = speed, total = total) }
+                        try { setForegroundAsync(info(label, "Téléchargement · ${(p * 100).toInt()} % · ${Downloads.speedText(speed)}", (p * 100).toInt())) } catch (_: Exception) { }
                     }
                     part.renameTo(src)
                 }
@@ -311,7 +346,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             } catch (e: Removed) {
                 // Supprimé pendant le travail : on nettoie et on passe à la suite
                 val dir = Downloads.dir()
-                listOf("$key.part", "$key.src", "$key.tmp.mp4").forEach { File(dir, it).delete() }
+                listOf("$key.part", "$key.part.map", "$key.src", "$key.tmp.mp4").forEach { File(dir, it).delete() }
                 Result.success()
             } catch (e: Exception) {
                 val msg = when {
@@ -329,7 +364,103 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
 
     class Removed : Exception("removed")
 
-    private suspend fun download(url: String, part: File, alive: () -> Boolean, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
+    /**
+     * Téléchargement rapide : le fichier est découpé en morceaux de 8 Mo récupérés sur plusieurs connexions en parallèle
+     * (les serveurs IPTV brident souvent chaque connexion). Si le serveur refuse les connexions en plus, on continue avec
+     * celles qui marchent (au minimum une). Reprise possible : les morceaux finis sont notés dans un fichier « .map ».
+     */
+    private suspend fun download(url: String, part: File, alive: () -> Boolean, onProgress: (Long, Long, Long) -> Unit) = withContext(Dispatchers.IO) {
+        val total = rangeTotal(url)
+        if (total <= 0) { single(url, part, alive, onProgress); return@withContext }
+        val chunk = 8L * 1024 * 1024
+        val n = ((total + chunk - 1) / chunk).toInt()
+        val mapFile = File(part.path + ".map")
+        val doneSet = java.util.Collections.synchronizedSet(HashSet<Int>())
+        if (part.exists() && part.length() == total && mapFile.exists()) mapFile.readLines().mapNotNullTo(doneSet) { it.trim().toIntOrNull() }
+        else { mapFile.delete(); java.io.RandomAccessFile(part, "rw").use { it.setLength(total) } }
+        val queue = java.util.concurrent.ConcurrentLinkedQueue((0 until n).filter { it !in doneSet })
+        val got = java.util.concurrent.atomic.AtomicLong(doneSet.sumOf { i -> minOf(chunk, total - i * chunk) })
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val fatal = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        java.io.RandomAccessFile(part, "rw").use { raf ->
+            val ch = raf.channel
+            kotlinx.coroutines.coroutineScope {
+                // Suivi de la vitesse (moyenne glissante) et de l'avancement
+                launch {
+                    var lastB = got.get(); var lastT = System.currentTimeMillis(); var spd = 0.0
+                    while (running.get()) {
+                        kotlinx.coroutines.delay(1000)
+                        val now = System.currentTimeMillis(); val b = got.get()
+                        val inst = (b - lastB) * 1000.0 / (now - lastT).coerceAtLeast(1)
+                        spd = if (spd == 0.0) inst else spd * 0.7 + inst * 0.3
+                        lastB = b; lastT = now
+                        onProgress(b, total, spd.toLong())
+                    }
+                }
+                val workers = (0 until 4).map { w ->
+                    launch {
+                        kotlinx.coroutines.delay(w * 400L)   // démarrage décalé : on voit vite si le serveur refuse
+                        active.incrementAndGet()
+                        var fails = 0
+                        try {
+                            while (fatal.get() == null) {
+                                val idx = queue.poll() ?: break
+                                val start = idx * chunk; val end = minOf(total, start + chunk) - 1
+                                var wrote = 0L
+                                try {
+                                    val req = Request.Builder().url(url).header("Range", "bytes=$start-$end").build()
+                                    Downloads.http.newCall(req).execute().use { r ->
+                                        if (r.code != 206) throw HttpError(r.code)
+                                        val inp = r.body?.byteStream() ?: throw HttpError(r.code)
+                                        val buf = ByteArray(128 * 1024)
+                                        var pos = start
+                                        while (true) {
+                                            if (isStopped) throw kotlinx.coroutines.CancellationException("stop")
+                                            if (!alive()) throw Removed()
+                                            val k = inp.read(buf); if (k < 0) break
+                                            ch.write(java.nio.ByteBuffer.wrap(buf, 0, k), pos)
+                                            pos += k; wrote += k; got.addAndGet(k.toLong())
+                                        }
+                                        if (pos != end + 1) throw java.io.IOException("morceau incomplet")
+                                    }
+                                    doneSet.add(idx)
+                                    synchronized(mapFile) { mapFile.appendText("$idx\n") }
+                                    fails = 0
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                                } catch (e: Removed) { fatal.set(e); throw kotlinx.coroutines.CancellationException("removed")
+                                } catch (e: Exception) {
+                                    got.addAndGet(-wrote); queue.add(idx)
+                                    // Connexion en trop refusée : on laisse les autres continuer
+                                    if (active.get() > 1) break
+                                    if (++fails >= 6) { fatal.set(e); break }
+                                    kotlinx.coroutines.delay(2000L * fails)
+                                }
+                            }
+                        } finally { active.decrementAndGet() }
+                    }
+                }
+                workers.forEach { it.join() }
+                running.set(false)
+            }
+        }
+        if (isStopped) throw kotlinx.coroutines.CancellationException("stop")
+        fatal.get()?.let { throw it }
+        if (doneSet.size < n) throw java.io.IOException("téléchargement incomplet")
+        mapFile.delete()
+        onProgress(total, total, 0)
+    }
+
+    /** Taille totale si le serveur accepte les plages (réponse 206), sinon -1. */
+    private fun rangeTotal(url: String): Long = try {
+        Downloads.http.newCall(Request.Builder().url(url).header("Range", "bytes=0-0").build()).execute().use { r ->
+            if (r.code == 206) r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L else -1L
+        }
+    } catch (_: Exception) { -1L }
+
+    /** Repli : une seule connexion (serveur sans plages). */
+    private fun single(url: String, part: File, alive: () -> Boolean, onProgress: (Long, Long, Long) -> Unit) {
+        File(part.path + ".map").delete()
         val have = if (part.exists()) part.length() else 0L
         val req = Request.Builder().url(url).apply { if (have > 0) header("Range", "bytes=$have-") }.build()
         Downloads.http.newCall(req).execute().use { r ->
@@ -341,18 +472,18 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             FileOutputStream(part, resumed).use { out ->
                 body.byteStream().use { inp ->
                     val buf = ByteArray(256 * 1024)
-                    var last = 0L
+                    var last = System.currentTimeMillis(); var lastB = done
                     while (true) {
                         if (isStopped) throw kotlinx.coroutines.CancellationException("stop")
                         if (!alive()) throw Removed()
-                        val n = inp.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); done += n
+                        val k = inp.read(buf); if (k < 0) break
+                        out.write(buf, 0, k); done += k
                         val now = System.currentTimeMillis()
-                        if (now - last > 1000) { last = now; onProgress(done, total) }
+                        if (now - last >= 1000) { onProgress(done, total, (done - lastB) * 1000 / (now - last)); last = now; lastB = done }
                     }
                 }
             }
-            onProgress(done, total)
+            onProgress(done, total, 0)
         }
     }
 
