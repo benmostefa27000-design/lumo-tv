@@ -51,7 +51,7 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Téléchargements hors ligne (téléphone).
- * Qualités : "orig" (fichier d'origine), "light" (720p ≈ 1 Go/h), "xlight" (480p ≈ 0,5 Go/h).
+ * Qualités : "orig" (fichier d'origine), "light" (HEVC 720p ≈ 480 Mo/h, très bonne image), "xlight" (HEVC 540p ≈ 290 Mo/h).
  * Les versions légères sont d'abord téléchargées, puis recompressées sur le téléphone (Media3 Transformer).
  */
 data class DlItem(
@@ -180,6 +180,11 @@ object Downloads {
             }.let { s ->
                 if (s > 0) s else http.newCall(Request.Builder().url(url).header("Range", "bytes=0-0").build()).execute().use { r ->
                     r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L
+                }.let { s2 ->
+                    if (s2 > 0) s2 else http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                        // On lit juste l'en-tête puis on ferme (rien n'est téléchargé)
+                        (r.body?.contentLength() ?: -1L).takeIf { r.isSuccessful && it > 0 } ?: -1L
+                    }
                 }
             }
         } catch (_: Exception) { -1L }
@@ -192,16 +197,16 @@ object Downloads {
         return when { p.size >= 3 -> p[0] * 3600 + p[1] * 60 + p[2]; p.size == 2 -> p[0] * 3600 + p[1] * 60; p.size == 1 -> p[0] * 60; else -> 0 }
     }
 
-    // Débits visés (vidéo + son) pour les versions légères
-    const val LIGHT_BPS = 2_000_000 + 128_000
-    const val XLIGHT_BPS = 1_000_000 + 96_000
+    // Débits visés (vidéo + son). En H.265 (HEVC), ~2× plus efficace que H.264 : très bonne image à poids réduit
+    const val LIGHT_BPS = 950_000 + 128_000    // 720p : ≈ 780 Mo pour un film de 1 h 40
+    const val XLIGHT_BPS = 550_000 + 96_000    // 540p : ≈ 470 Mo pour 1 h 40
 
     /** Estimation de taille pour une qualité (octets, -1 si inconnu). */
     fun estimate(quality: String, origBytes: Long, secs: Int): Long {
         if (quality == "orig") return origBytes
         val bps = if (quality == "light") LIGHT_BPS else XLIGHT_BPS
         // Sans durée connue : estimation à partir de la taille d'origine (≈ 40 % / 20 %)
-        val est = if (secs > 0) secs.toLong() * bps / 8 else if (origBytes > 0) (origBytes * (if (quality == "light") 0.4 else 0.2)).toLong() else -1L
+        val est = if (secs > 0) secs.toLong() * bps / 8 else if (origBytes > 0) (origBytes * (if (quality == "light") 0.3 else 0.18)).toLong() else -1L
         return when {
             est <= 0 -> -1L
             origBytes in 1..est -> origBytes   // déjà plus léger que la cible : on garde l'original
@@ -215,7 +220,7 @@ object Downloads {
         else -> "${(b / 1_000_000L).coerceAtLeast(1)} Mo"
     }
 
-    fun qualityName(q: String) = when (q) { "light" -> "Léger (720p)"; "xlight" -> "Très léger (480p)"; else -> "Original" }
+    fun qualityName(q: String) = when (q) { "light" -> "Haute qualité (720p)"; "xlight" -> "Compact (540p)"; else -> "Original" }
 }
 
 /** Travail en arrière-plan : télécharge, puis recompresse si besoin. */
@@ -271,7 +276,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 }
                 // 2) Recompression si une version légère est demandée et utile
                 val q = item0.quality
-                val height = if (q == "light") 720 else 480
+                val height = if (q == "light") 720 else 540
                 val bps = if (q == "light") Downloads.LIGHT_BPS else Downloads.XLIGHT_BPS
                 val finalFile = File(dir, "$key.${if (q == "orig") item0.ext.ifBlank { "mp4" } else "mp4"}")
                 var note = ""
@@ -351,7 +356,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 
-    /** Recompression H.264 + AAC à la hauteur demandée (le travail se fait sur le fil principal, comme Media3 le demande). */
+    /** Recompression H.265 (HEVC) + AAC à la hauteur demandée (le travail se fait sur le fil principal, comme Media3 le demande). */
     private suspend fun transcode(input: File, output: File, height: Int, videoBps: Int, alive: () -> Boolean, onProgress: (Float) -> Unit) = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine<Unit> { cont ->
             val ctx = applicationContext
@@ -361,7 +366,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 .setEnableFallback(true)
                 .build()
             val t = Transformer.Builder(ctx)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setVideoMimeType(MimeTypes.VIDEO_H265)   // HEVC (repli automatique si le téléphone ne sait pas l'encoder)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .setEncoderFactory(enc)
                 .addListener(object : Transformer.Listener {

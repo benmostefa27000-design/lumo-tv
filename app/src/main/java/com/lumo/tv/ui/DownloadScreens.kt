@@ -133,8 +133,8 @@ private fun QualityDialog(m: AppModel, items: List<DlItem>, secs: Int, title: St
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(
                     Triple("orig", "Original", "Qualité maximale, le plus lourd"),
-                    Triple("light", "Léger · 720p", "Très bien sur un téléphone"),
-                    Triple("xlight", "Très léger · 480p", "Pour garder un max de place")
+                    Triple("light", "Haute qualité · 720p", "Très bonne image, ≈ 480 Mo par heure"),
+                    Triple("xlight", "Compact · 540p", "Bonne image, ≈ 290 Mo par heure")
                 ).forEach { (id, name, hint) ->
                     val est = if (orig == -2L) -2L else Downloads.estimate(id, orig, secs)
                     val sel = q == id
@@ -156,7 +156,7 @@ private fun QualityDialog(m: AppModel, items: List<DlItem>, secs: Int, title: St
                     }
                 }
                 Text("Place libre : ${Downloads.human(free)}", color = Color(0xFF9A9A9A), fontSize = 12.sp)
-                if (q != "orig") Text("La version légère est compressée sur le téléphone après le téléchargement (ça peut prendre un moment).", color = Color(0xFF7A7A7A), fontSize = 11.sp, lineHeight = 15.sp)
+                if (q != "orig") Text("Compressée en HEVC sur le téléphone après le téléchargement (ça peut prendre un moment, idéalement sur le chargeur).", color = Color(0xFF7A7A7A), fontSize = 11.sp, lineHeight = 15.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Seulement en Wi-Fi", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     Switch(checked = wifi, onCheckedChange = { wifi = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Red))
