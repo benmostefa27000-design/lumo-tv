@@ -156,6 +156,7 @@ object Downloads {
             .setInputData(workDataOf("key" to item.key))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED).build())
             .addTag("lumo-dl")
+            .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
         WorkManager.getInstance(app).enqueueUniqueWork("dl_" + item.key, ExistingWorkPolicy.REPLACE, req)
     }
@@ -199,7 +200,8 @@ object Downloads {
     fun estimate(quality: String, origBytes: Long, secs: Int): Long {
         if (quality == "orig") return origBytes
         val bps = if (quality == "light") LIGHT_BPS else XLIGHT_BPS
-        val est = if (secs > 0) secs.toLong() * bps / 8 else -1L
+        // Sans durée connue : estimation à partir de la taille d'origine (≈ 40 % / 20 %)
+        val est = if (secs > 0) secs.toLong() * bps / 8 else if (origBytes > 0) (origBytes * (if (quality == "light") 0.4 else 0.2)).toLong() else -1L
         return when {
             est <= 0 -> -1L
             origBytes in 1..est -> origBytes   // déjà plus léger que la cible : on garde l'original
@@ -235,9 +237,23 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
 
     override suspend fun doWork(): Result {
         Downloads.init(applicationContext)
-        val key = inputData.getString("key") ?: return Result.failure()
-        val item0 = Downloads.get(key) ?: return Result.failure()
+        val first = inputData.getString("key") ?: return Result.failure()
         return Downloads.lock.withLock {
+            // Déjà fait par un autre travail (qui enchaîne la file) ?
+            if (Downloads.get(first)?.state == "done") return@withLock Result.success()
+            var r = processOne(first)
+            // Tant qu'on est actif, on enchaîne les autres éléments en attente (évite les coupures en arrière-plan)
+            while (r == Result.success() && !isStopped) {
+                val next = Downloads.items.firstOrNull { it.state == "queued" && it.key != first } ?: break
+                if (processOne(next.key) != Result.success()) break
+            }
+            r
+        }
+    }
+
+    private suspend fun processOne(key: String): Result {
+        val item0 = Downloads.get(key) ?: return Result.failure()
+        return run {
             val label = if (item0.kind == "episode") "${item0.title} · ${item0.subtitle}" else item0.title
             try { setForeground(info(label, "Téléchargement…", 0)) } catch (_: Exception) { }
             try {
@@ -246,7 +262,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 // 1) Téléchargement (reprend là où il s'était arrêté)
                 if (!src.exists()) {
                     val part = File(dir, "$key.part")
-                    download(item0.url, part) { done, total ->
+                    download(item0.url, part, alive = { Downloads.get(key) != null }) { done, total ->
                         val p = if (total > 0) done.toFloat() / total else 0f
                         Downloads.update(key) { it.copy(state = "downloading", progress = p, bytes = done) }
                         try { setForegroundAsync(info(label, "Téléchargement · ${(p * 100).toInt()} %", (p * 100).toInt())) } catch (_: Exception) { }
@@ -265,12 +281,12 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                     Downloads.update(key) { it.copy(state = "compressing", progress = 0f) }
                     val tmp = File(dir, "$key.tmp.mp4")
                     val ok = try {
-                        transcode(src, tmp, height, bps - 128_000) { p ->
+                        transcode(src, tmp, height, bps - 128_000, alive = { Downloads.get(key) != null }) { p ->
                             Downloads.update(key) { it.copy(state = "compressing", progress = p) }
                             try { setForegroundAsync(info(label, "Compression · ${(p * 100).toInt()} %", (p * 100).toInt())) } catch (_: Exception) { }
                         }
                         true
-                    } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; false }
+                    } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException || e is Removed) throw e; false }
                     if (ok && tmp.length() in 1 until src.length()) {
                         src.delete(); tmp.renameTo(finalFile)
                     } else {
@@ -287,6 +303,11 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 Result.success()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: Removed) {
+                // Supprimé pendant le travail : on nettoie et on passe à la suite
+                val dir = Downloads.dir()
+                listOf("$key.part", "$key.src", "$key.tmp.mp4").forEach { File(dir, it).delete() }
+                Result.success()
             } catch (e: Exception) {
                 val msg = when {
                     e.message?.contains("ENOSPC") == true || e.message?.contains("No space") == true -> "Plus de place sur le téléphone"
@@ -301,7 +322,9 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
 
     class HttpError(val code: Int) : Exception("HTTP $code")
 
-    private suspend fun download(url: String, part: File, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
+    class Removed : Exception("removed")
+
+    private suspend fun download(url: String, part: File, alive: () -> Boolean, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
         val have = if (part.exists()) part.length() else 0L
         val req = Request.Builder().url(url).apply { if (have > 0) header("Range", "bytes=$have-") }.build()
         Downloads.http.newCall(req).execute().use { r ->
@@ -316,6 +339,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                     var last = 0L
                     while (true) {
                         if (isStopped) throw kotlinx.coroutines.CancellationException("stop")
+                        if (!alive()) throw Removed()
                         val n = inp.read(buf); if (n < 0) break
                         out.write(buf, 0, n); done += n
                         val now = System.currentTimeMillis()
@@ -328,7 +352,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     /** Recompression H.264 + AAC à la hauteur demandée (le travail se fait sur le fil principal, comme Media3 le demande). */
-    private suspend fun transcode(input: File, output: File, height: Int, videoBps: Int, onProgress: (Float) -> Unit) = withContext(Dispatchers.Main) {
+    private suspend fun transcode(input: File, output: File, height: Int, videoBps: Int, alive: () -> Boolean, onProgress: (Float) -> Unit) = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine<Unit> { cont ->
             val ctx = applicationContext
             val h = Handler(Looper.getMainLooper())
@@ -355,6 +379,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             val tick = object : Runnable {
                 override fun run() {
                     if (!cont.isActive) return
+                    if (!alive()) { try { t.cancel() } catch (_: Exception) { }; cont.resumeWithException(Removed()); return }
                     if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress / 100f)
                     h.postDelayed(this, 1000)
                 }
