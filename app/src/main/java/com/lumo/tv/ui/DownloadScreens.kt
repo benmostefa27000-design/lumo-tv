@@ -225,7 +225,7 @@ private fun DownloadRow(m: AppModel, d: DlItem, onDelete: () -> Unit) {
             val status = when (d.state) {
                 "queued" -> "En attente" + if (m.store.dlWifiOnly) " (Wi-Fi)" else ""
                 "downloading" -> "${(d.progress * 100).toInt()} % · ${Downloads.speedText(d.speed)}" + Downloads.etaText(d).let { if (it.isNotBlank()) " · $it" else "" }
-                "compressing" -> "Compression · ${(d.progress * 100).toInt()} %"
+                "compressing" -> "Compression · ${(d.progress * 100).toInt()} %" + (if (d.etaSec > 0) " · ${Downloads.secsText(d.etaSec)}" else " · calcul du temps…")
                 "done" -> "${Downloads.qualityName(d.quality)} · ${Downloads.human(d.bytes)}"
                 else -> d.error.ifBlank { "Erreur" }
             }

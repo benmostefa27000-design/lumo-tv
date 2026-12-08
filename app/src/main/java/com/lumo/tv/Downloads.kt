@@ -78,7 +78,8 @@ data class DlItem(
     val epTitle: String = "",
     val added: Long = System.currentTimeMillis(),
     val speed: Long = 0,      // octets/seconde pendant le téléchargement
-    val total: Long = 0       // taille totale attendue
+    val total: Long = 0,      // taille totale attendue
+    val etaSec: Long = 0      // temps restant estimé pendant la compression
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("key", key); put("kind", kind); put("itemId", itemId); put("title", title); put("subtitle", subtitle)
@@ -230,6 +231,8 @@ object Downloads {
         else -> "${(bps / 1000).coerceAtLeast(1)} Ko/s"
     }
 
+    fun secsText(sec: Long): String = when { sec < 60 -> "reste < 1 min"; sec < 3600 -> "reste ${sec / 60} min"; else -> "reste ${sec / 3600} h ${"%02d".format((sec % 3600) / 60)}" }
+
     /** « reste 12 min » d'après la vitesse actuelle. */
     fun etaText(d: DlItem): String {
         if (d.speed <= 0 || d.total <= 0) return ""
@@ -321,9 +324,13 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                     Downloads.update(key) { it.copy(state = "compressing", progress = 0f) }
                     val tmp = File(dir, "$key.tmp.mp4")
                     val ok = try {
+                        val t0 = System.currentTimeMillis()
                         transcode(src, tmp, height, bps - 128_000, alive = { Downloads.get(key) != null }) { p ->
-                            Downloads.update(key) { it.copy(state = "compressing", progress = p) }
-                            try { setForegroundAsync(info(label, "Compression · ${(p * 100).toInt()} %", (p * 100).toInt())) } catch (_: Exception) { }
+                            val el = (System.currentTimeMillis() - t0) / 1000
+                            val eta = if (p > 0.02f) (el * (1 - p) / p).toLong() else 0L
+                            Downloads.update(key) { it.copy(state = "compressing", progress = p, etaSec = eta) }
+                            val txt = "Compression · ${(p * 100).toInt()} %" + (if (eta > 0) " · ${Downloads.secsText(eta)}" else "")
+                            try { setForegroundAsync(info(label, txt, (p * 100).toInt())) } catch (_: Exception) { }
                         }
                         true
                     } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException || e is Removed) throw e; false }
