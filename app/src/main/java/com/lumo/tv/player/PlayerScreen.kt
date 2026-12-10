@@ -305,6 +305,14 @@ fun PlayerScreen(m: AppModel, start: Playable) {
         ExoPlayer.Builder(context, SyncRenderersFactory(context))
             // DefaultDataSource : lit aussi les fichiers téléchargés (file://), le réseau passe par OkHttp
             .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(context, ds)))
+            // Focus audio géré : le son baisse tout seul quand une autre appli parle (notifications des lunettes)
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
             .build()
             .apply {
                 playWhenReady = true
