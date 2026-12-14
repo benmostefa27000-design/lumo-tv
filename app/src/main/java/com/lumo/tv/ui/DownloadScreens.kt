@@ -225,6 +225,7 @@ private fun DownloadRow(m: AppModel, d: DlItem, onDelete: () -> Unit) {
             if (d.subtitle.isNotBlank()) Text(d.subtitle, color = Color(0xFFBDBDBD), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val status = when (d.state) {
                 "queued" -> "En attente" + if (m.store.dlWifiOnly) " (Wi-Fi)" else ""
+                "scheduled" -> "⏺ Prévu · récupéré vers " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date(d.notBefore))
                 "downloading" -> "${(d.progress * 100).toInt()} % · ${Downloads.speedText(d.speed)}" + Downloads.etaText(d).let { if (it.isNotBlank()) " · $it" else "" }
                 "waitcompress" -> "Téléchargé · compression en attente"
                 "compressing" -> "Compression · ${(d.progress * 100).toInt()} %" + (if (d.etaSec > 0) " · ${Downloads.secsText(d.etaSec)}" else " · calcul du temps…")
@@ -265,7 +266,7 @@ private fun play(m: AppModel, d: DlItem) {
 @Composable
 fun DownloadsShortcut(m: AppModel) {
     if (m.isTv) return
-    val active = Downloads.items.count { it.state == "downloading" || it.state == "compressing" || it.state == "queued" || it.state == "waitcompress" }
+    val active = Downloads.items.count { it.state == "scheduled" || it.state == "downloading" || it.state == "compressing" || it.state == "queued" || it.state == "waitcompress" }
     Box(Modifier.size(44.dp).clip(CircleShape).clickable { m.go(Screen.Downloads) }, contentAlignment = Alignment.Center) {
         Text("⬇", color = Color(0xFFDADADA), fontSize = 19.sp)
         if (active > 0) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp).background(C.Red, CircleShape), contentAlignment = Alignment.Center) {

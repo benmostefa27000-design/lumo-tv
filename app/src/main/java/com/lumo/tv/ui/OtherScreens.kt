@@ -1,6 +1,7 @@
 package com.lumo.tv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -147,6 +149,8 @@ fun SearchScreen(m: AppModel) {
                         }
                         Text(tag, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(start = 8.dp).background(tagColor, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
+                        if (!m.isTv && h.stream.archive) Text("⏺", color = Color(0xFFFF4D5A), fontSize = 18.sp,
+                            modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(50)).clickable { m.recordProgram(h.stream, e) }.padding(8.dp))
                     }
                 }
             }

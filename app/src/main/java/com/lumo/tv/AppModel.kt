@@ -835,6 +835,24 @@ class AppModel(private val context: Context) {
     fun norm(s: String): String =
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(accents, "")
 
+    // ---------- Enregistrement d'un programme (téléphone, chaînes avec rattrapage) ----------
+    /**
+     * Le programme est récupéré dans le rattrapage du fournisseur après sa fin (+ 3 min) : aucune connexion en plus
+     * pendant que tu regardes, et la qualité est celle d'origine. Il arrive dans « Téléchargements ».
+     */
+    fun recordProgram(s: LiveStream, e: EpgEntry) {
+        if (isTv) { showToast("Les enregistrements se lancent depuis le téléphone"); return }
+        if (!s.archive) { showToast("Cette chaîne n'a pas de rattrapage : enregistrement impossible"); return }
+        val c = client ?: return
+        val id = "rec" + (s.id + "_" + e.start).hashCode().toLong().and(0xffffffffL)
+        if (Downloads.get("vod_$id") != null) { showToast("Déjà enregistré ou prévu : voir Téléchargements"); return }
+        val day = java.text.SimpleDateFormat("EEE d MMM · HH:mm", java.util.Locale.FRANCE).format(java.util.Date(e.start))
+        val item = DlItem("vod_$id", "movie", id, e.title.ifBlank { s.name }, "${s.name} · $day", s.icon, "ts",
+            c.timeshiftUrl(s.id, e), "orig", notBefore = if (e.end > System.currentTimeMillis()) e.end + 3 * 60_000L else 0L)
+        Downloads.enqueue(item, store.dlWifiOnly)
+        showToast(if (item.notBefore > 0) "Enregistrement prévu : récupéré à la fin du programme" else "Enregistrement lancé")
+    }
+
     // ---------- Recherche dans le programme TV ----------
     data class ProgHit(val stream: LiveStream, val entry: EpgEntry)
 

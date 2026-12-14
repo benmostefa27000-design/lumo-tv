@@ -79,13 +79,14 @@ data class DlItem(
     val added: Long = System.currentTimeMillis(),
     val speed: Long = 0,      // octets/seconde pendant le téléchargement
     val total: Long = 0,      // taille totale attendue
-    val etaSec: Long = 0      // temps restant estimé pendant la compression
+    val etaSec: Long = 0,     // temps restant estimé pendant la compression
+    val notBefore: Long = 0   // enregistrement : ne démarre qu'après cette heure (fin du programme + marge)
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("key", key); put("kind", kind); put("itemId", itemId); put("title", title); put("subtitle", subtitle)
         put("img", img); put("ext", ext); put("url", url); put("quality", quality); put("state", state)
         put("progress", progress.toDouble()); put("bytes", bytes); put("path", path); put("error", error); put("note", note)
-        put("seriesId", seriesId); put("season", season); put("num", num); put("epTitle", epTitle); put("added", added); put("total", total)
+        put("seriesId", seriesId); put("season", season); put("num", num); put("epTitle", epTitle); put("added", added); put("total", total); put("notBefore", notBefore)
     }
 
     companion object {
@@ -94,7 +95,7 @@ data class DlItem(
             o.optString("img"), o.optString("ext"), o.optString("url"), o.optString("quality"), o.optString("state"),
             o.optDouble("progress", 0.0).toFloat(), o.optLong("bytes"), o.optString("path"), o.optString("error"), o.optString("note"),
             o.optString("seriesId"), o.optInt("season"), o.optInt("num"), o.optString("epTitle"), o.optLong("added"),
-            total = o.optLong("total")
+            total = o.optLong("total"), notBefore = o.optLong("notBefore")
         )
     }
 }
@@ -153,16 +154,19 @@ object Downloads {
 
     /** Ajoute à la file et lance le travail. */
     fun enqueue(item: DlItem, wifiOnly: Boolean) {
+        val wait = item.notBefore - System.currentTimeMillis()
         synchronized(this) {
-            items = items.filterNot { it.key == item.key } + item.copy(state = "queued", progress = 0f, error = "")
+            items = items.filterNot { it.key == item.key } + item.copy(state = if (wait > 0) "scheduled" else "queued", progress = 0f, error = "")
             save()
         }
-        val req = OneTimeWorkRequestBuilder<DownloadWorker>()
+        val b = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(workDataOf("key" to item.key))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED).build())
             .addTag("lumo-dl")
-            .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .build()
+        // Enregistrement programmé : attente jusqu'à la fin du programme (un travail « accéléré » ne peut pas attendre)
+        if (wait > 0) b.setInitialDelay(wait, TimeUnit.MILLISECONDS)
+        else b.setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        val req = b.build()
         WorkManager.getInstance(app).enqueueUniqueWork("dl_" + item.key, ExistingWorkPolicy.REPLACE, req)
     }
 

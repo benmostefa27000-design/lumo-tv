@@ -245,6 +245,11 @@ fun PlayerScreen(m: AppModel, start: Playable) {
     }
     // Qualité automatique (direct) : si ça coupe, on passe sur une version plus légère de la même chaîne
     var down by remember { mutableStateOf<Pair<Playable, LiveStream>?>(null) }
+    var livePausedAt by remember { mutableLongStateOf(0L) }
+    var shiftFrom by remember { mutableStateOf<Playable.Live?>(null) }
+    var shiftSeek by remember { mutableLongStateOf(0L) }
+    // Référence vers shiftTo (défini plus bas), utilisée par l'écouteur du lecteur
+    val shiftRef = remember { arrayOf<(Long) -> Boolean>({ false }) }
     val stalls = remember { mutableListOf<Long>() }
     var stallStart by remember { mutableLongStateOf(0L) }
     var readyOnce by remember { mutableStateOf(false) }
@@ -575,7 +580,21 @@ fun PlayerScreen(m: AppModel, start: Playable) {
                 m.updatePip(playWhenReady, m.pipCanStep)
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (item !is Playable.Live) return
+                if (!playWhenReady) { livePausedAt = System.currentTimeMillis(); return }
+                val at = livePausedAt; livePausedAt = 0L
+                if (at > 0 && System.currentTimeMillis() - at > 20_000) {
+                    // Reprise après une vraie pause : on reprend là où on était (sinon on se recale sur le direct)
+                    if (!shiftRef[0](at - 15_000)) { player.stop(); player.prepare(); player.play() }
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY && shiftSeek > 0) {
+                    val off = shiftSeek; shiftSeek = 0
+                    if (player.isCurrentMediaItemSeekable) player.seekTo(off)
+                }
                 if (state == Player.STATE_READY) { reconnects = 0; retries = 0; busyRetry = 0; busyCountdown = 0; busySince = 0L; readyOnce = true; stallStart = 0L }
                 if (state == Player.STATE_BUFFERING && readyOnce && item is Playable.Live) {
                     val now = System.currentTimeMillis(); stallStart = now; stalls.add(now)
@@ -665,6 +684,33 @@ fun PlayerScreen(m: AppModel, start: Playable) {
         player.stop()
         m.closeMediaConnections()
         m.go(Screen.Player(Playable.Replay(st, c)))
+    }
+
+    // Retour en arrière / pause du direct (chaînes avec rattrapage) : on passe sur le rattrapage, puis « Direct » pour revenir
+    fun shiftTo(target: Long): Boolean {
+        val lv = item as? Playable.Live ?: return false
+        val st = down?.takeIf { d -> d.first == lv }?.second ?: lv.list[lv.index]
+        if (!st.archive) return false
+        // Le rattrapage du fournisseur se règle à la minute : on part du début de la minute, puis on avance si possible
+        val minute = target - target % 60_000
+        val e = EpgEntry(cur?.title ?: st.name, "", minute, minute + 4 * 3600_000L, "", true)
+        shiftFrom = lv; shiftSeek = target - minute
+        item = Playable.Replay(st, e)
+        return true
+    }
+    shiftRef[0] = { t -> shiftTo(t) }
+    fun goBack(sec: Int) {
+        if (item is Playable.Replay && shiftFrom != null) { player.seekTo((player.currentPosition - sec * 1000L).coerceAtLeast(0)); return }
+        // Le direct a environ 15 s de retard sur l'heure réelle
+        if (!shiftTo(System.currentTimeMillis() - 15_000 - sec * 1000L)) m.showToast("Pas de retour en arrière sur cette chaîne (pas de rattrapage chez ton fournisseur)")
+    }
+    fun backToLive() { shiftFrom?.let { lv -> shiftFrom = null; shiftSeek = 0; item = lv } }
+    val inShift = shiftFrom != null && item is Playable.Replay
+    val curStream = (item as? Playable.Live)?.let { lv -> down?.takeIf { d -> d.first == lv }?.second ?: lv.list[lv.index] }
+    fun recordNow() {
+        val st = curStream ?: return
+        val c = cur ?: run { m.showToast("Programme inconnu : enregistrement impossible"); return }
+        m.recordProgram(st, c)
     }
 
     fun poke() { showUi = true; uiTick++ }
@@ -860,6 +906,7 @@ fun PlayerScreen(m: AppModel, start: Playable) {
                 }
                 // Téléphone : boutons ronds avec icônes (Chaînes tout à droite)
                 // (en direct, elles sont en bas à droite pour ne pas cacher le logo de la chaîne)
+                if (!m.isTv && inShift) IconPill("Revenir au direct", onClick = { backToLive() }) { drawLiveDot() }
                 if (!m.isTv && item !is Playable.Live) {
                     IconPill("Langue audio", onClick = { pickAudio = true; subsPanel = !subsPanel }) { drawAudioLang() }
                     IconPill("Sous-titres", onClick = { pickAudio = false; subsPanel = !subsPanel }) { drawSubtitles() }
@@ -875,6 +922,10 @@ fun PlayerScreen(m: AppModel, start: Playable) {
                 Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (liveStream?.archive == true) {
+                    IconPill("Revenir 30 s en arrière", onClick = { goBack(30) }) { drawRewind() }
+                    IconPill("Enregistrer ce programme", onClick = { recordNow() }) { drawRecord() }
+                }
                 if (canStartOver) IconPill("Reprendre au début", onClick = { startOver() }) { drawRestart() }
                 if (lastLive != null) IconPill("Chaîne précédente", onClick = { previousChannel() }) { drawArrow(-1) }
                 IconPill("Image : " + modeNames[videoMode], active = videoMode != 0, onClick = { nextVideoMode() }) { drawAspect() }
@@ -1157,6 +1208,14 @@ fun PlayerScreen(m: AppModel, start: Playable) {
                     if (ep.index > 0) entry("Épisode préc.", onClick = { epStep(-1); tvMenu = false }) { drawArrow(-1) }
                     if (ep.index < ep.episodes.lastIndex) entry("Épisode suiv.", onClick = { epStep(1); tvMenu = false }) { drawArrow(1) }
                 }
+                if (live != null && liveStream?.archive == true) {
+                    entry("− 10 s", onClick = { tvMenu = false; goBack(10) }) { drawRewind() }
+                    entry("− 30 s", onClick = { tvMenu = false; goBack(30) }) { drawRewind() }
+                }
+                if (inShift) {
+                    entry("− 30 s", onClick = { goBack(30) }) { drawRewind() }
+                    entry("Direct", onClick = { tvMenu = false; backToLive() }) { drawLiveDot() }
+                }
                 if (canStartOver) entry("Au début", onClick = { startOver() }) { drawRestart() }
                 if (live != null && lastLive != null) entry("Chaîne préc.", onClick = { tvMenu = false; previousChannel() }) { drawArrow(-1) }
                 entry("Langue audio", onClick = { pickAudio = true; tvMenu = false; subsPanel = true }) { drawAudioLang() }
@@ -1318,6 +1377,26 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSubtitles() {
     drawLine(Color.White, androidx.compose.ui.geometry.Offset(w * 0.22f, h * 0.62f), androidx.compose.ui.geometry.Offset(w * 0.6f, h * 0.62f), strokeWidth = sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
 }
 
+
+/** Retour en arrière : deux triangles vers la gauche. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRewind() {
+    val w = size.width; val h = size.height
+    fun tri(x: Float) = androidx.compose.ui.graphics.Path().apply { moveTo(x, h * 0.30f); lineTo(x - w * 0.24f, h * 0.50f); lineTo(x, h * 0.70f); close() }
+    drawPath(tri(w * 0.52f), Color.White)
+    drawPath(tri(w * 0.78f), Color.White)
+}
+
+/** Enregistrer : rond rouge. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRecord() {
+    drawCircle(Color(0xFFE11D2E), radius = size.minDimension * 0.24f)
+    drawCircle(Color.White, radius = size.minDimension * 0.30f, style = androidx.compose.ui.graphics.drawscope.Stroke(size.minDimension * 0.05f))
+}
+
+/** Revenir au direct : point rouge « LIVE ». */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiveDot() {
+    drawCircle(Color(0xFFE11D2E), radius = size.minDimension * 0.18f)
+    drawCircle(Color(0x88E11D2E), radius = size.minDimension * 0.32f, style = androidx.compose.ui.graphics.drawscope.Stroke(size.minDimension * 0.06f))
+}
 
 /** Reprendre au début : flèche circulaire vers l'arrière avec une barre verticale (début). */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRestart() {
