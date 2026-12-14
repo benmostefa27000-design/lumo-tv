@@ -139,6 +139,8 @@ fun HomeScreen(m: AppModel) {
     LaunchedEffect(heroList, heroFocused, heroTick) {
         while (heroOk.size > 1 && !heroFocused) {
             kotlinx.coroutines.delay(8000)
+            // Bande-annonce en cours : on la laisse finir avant de passer au film suivant
+            while (m.heroTrailerOn) kotlinx.coroutines.delay(1000)
             heroDir = 1
             heroIdx = (heroIdx + 1) % heroOk.size.coerceAtLeast(1)
         }
@@ -608,6 +610,7 @@ private fun CineHero(m: AppModel, v: Vod, rank: Int, onNoImage: () -> Unit = {})
             AsyncImage(model = img, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
                 onError = { if (ci + 1 < imgs.size) ci++ else allFailed = true }, modifier = Modifier.fillMaxSize())
         }
+        HeroTrailer(m, v.name)
         // Un seul dégradé : léger en haut (logo lisible), noir profond en bas
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x99000000), 0.16f to Color.Transparent, 0.48f to Color.Transparent, 0.78f to Color(0xD9000000), 1f to Color.Black)))
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -836,4 +839,63 @@ private val MinimalBringIntoView = object : androidx.compose.foundation.gestures
 private fun centeredSpec(inHero: () -> Boolean) = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
         if (inHero()) 0f else offset + size / 2f - containerSize * 0.55f
+}
+
+
+/**
+ * Bande-annonce muette sur la grande affiche (téléphone, en Wi-Fi seulement) : elle apparaît en fondu après 3 s,
+ * joue 40 s puis laisse la place au film suivant. Petit bouton pour mettre le son.
+ */
+@Composable
+private fun HeroTrailer(m: AppModel, name: String) {
+    if (m.isTv || !run { m.store.version; m.store.heroTrailers }) return
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val wifi = remember {
+        try { !(ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered } catch (_: Exception) { false }
+    }
+    if (!wifi || com.lumo.tv.data.TmdbArt.key.isBlank()) return
+    var key by remember(name) { mutableStateOf("") }
+    var show by remember(name) { mutableStateOf(false) }
+    var muted by remember(name) { mutableStateOf(true) }
+    var web by remember { mutableStateOf<android.webkit.WebView?>(null) }
+    LaunchedEffect(name) {
+        kotlinx.coroutines.delay(3000)
+        key = withContext(Dispatchers.IO) { com.lumo.tv.data.TmdbArt.trailer("movie", name) }
+        if (key.isBlank()) return@LaunchedEffect
+        show = true; m.heroTrailerOn = true
+        kotlinx.coroutines.delay(40_000)
+        show = false; m.heroTrailerOn = false
+    }
+    DisposableEffect(name) { onDispose { m.heroTrailerOn = false; try { web?.destroy() } catch (_: Exception) { } } }
+    androidx.compose.animation.AnimatedVisibility(show, enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(900)),
+        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(500))) {
+        Box(Modifier.fillMaxSize()) {
+            androidx.compose.ui.viewinterop.AndroidView(factory = { c ->
+                // La vidéo remplit la zone (recadrée au centre) ; elle ne capte pas les touchers (l'affiche reste cliquable)
+                object : android.webkit.WebView(c) {
+                    override fun dispatchTouchEvent(ev: android.view.MotionEvent?) = false
+                }.apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    settings.javaScriptEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    val html = """<html><body style="margin:0;background:#000;overflow:hidden">
+<iframe id="v" src="https://www.youtube-nocookie.com/embed/$key?autoplay=1&mute=1&controls=0&loop=1&playlist=$key&playsinline=1&modestbranding=1&rel=0&iv_load_policy=3&enablejsapi=1"
+ allow="autoplay; encrypted-media" frameborder="0"
+ style="position:absolute;top:0;left:50%;height:100%;width:177.78vh;min-width:100%;transform:translateX(-50%);pointer-events:none"></iframe>
+</body></html>"""
+                    loadDataWithBaseURL("https://lumo.app/", html, "text/html", "utf-8", null)
+                    web = this
+                }
+            }, modifier = Modifier.fillMaxSize())
+            // Son : touche le petit bouton
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 70.dp, end = 14.dp).size(40.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                .background(Color(0x88000000)).clickable {
+                    muted = !muted
+                    val f = if (muted) "mute" else "unMute"
+                    web?.evaluateJavascript("document.getElementById('v').contentWindow.postMessage('{\"event\":\"command\",\"func\":\"$f\",\"args\":\"\"}','*')", null)
+                }, contentAlignment = Alignment.Center) {
+                Text(if (muted) "🔇" else "🔊", fontSize = 18.sp)
+            }
+        }
+    }
 }

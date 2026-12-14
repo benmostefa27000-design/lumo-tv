@@ -123,6 +123,11 @@ class Store(context: Context) {
         set(v) { prefs.edit().putInt("videoMode", v).apply() }
 
     /** Défilement 3D et reflets (à couper si un vieux Fire Stick rame). */
+    /** Bande-annonce muette qui démarre toute seule sur la grande affiche de l'accueil (téléphone, Wi-Fi). */
+    var heroTrailers: Boolean
+        get() = prefs.getBoolean("heroTrailers", true)
+        set(v) { prefs.edit().putBoolean("heroTrailers", v).apply(); version++ }
+
     var anim3d: Boolean
         get() = prefs.getBoolean("anim3d", true)
         set(v) { prefs.edit().putBoolean("anim3d", v).apply(); version++ }

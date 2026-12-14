@@ -354,6 +354,9 @@ class AppModel(private val context: Context) {
 
     private var teamsLoop = false
 
+    /** Une bande-annonce joue sur l'accueil : le défilement automatique des affiches attend. */
+    var heroTrailerOn by mutableStateOf(false)
+
     /** Chaînes de la multivision (4 au plus). */
     val multiview = androidx.compose.runtime.mutableStateListOf<LiveStream>()
     fun openMultiview(add: LiveStream? = null) {

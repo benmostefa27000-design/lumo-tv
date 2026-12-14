@@ -206,6 +206,10 @@ fun SettingsScreen(m: AppModel) {
             SettingRow("Téléchargements", if (n == 0) "Films et épisodes à regarder sans Internet" else "$n élément(s) · ${com.lumo.tv.Downloads.human(com.lumo.tv.Downloads.usedBytes())}") { m.go(Screen.Downloads) }
         }
         if (!m.isTv) item {
+            val t = run { m.store.version; m.store.heroTrailers }
+            SettingRow("Bandes-annonces sur l'accueil", if (t) "Oui, muettes et en Wi-Fi seulement" else "Non") { m.store.heroTrailers = !t }
+        }
+        if (!m.isTv) item {
             val w = run { m.store.version; m.store.dlWifiOnly }
             SettingRow("Télécharger seulement en Wi-Fi", if (w) "Oui (ton forfait est préservé)" else "Non : aussi en 4G/5G") { m.store.dlWifiOnly = !w }
         }
