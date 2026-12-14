@@ -195,6 +195,12 @@ fun SettingsScreen(m: AppModel) {
             SettingRow("Sources", (if (cur != null) "En cours : $cur" else "Ton abonnement") + if (n > 1) " · $n sources" else " · ajouter un autre abonnement") { m.go(Screen.Sources) }
         }
         item { SettingRow("Gérer les catégories", "Tout sélectionner, supprimer, restaurer") { m.go(Screen.Categories) } }
+        item {
+            var open by remember { mutableStateOf(false) }
+            val teams = run { m.store.version; m.store.teams }
+            SettingRow("Mes équipes", if (teams.isEmpty()) "Alerte avant chaque match de tes équipes" else teams.joinToString(", ")) { open = true }
+            if (open) TeamsDialog(m) { open = false }
+        }
         if (!m.isTv) item {
             val n = com.lumo.tv.Downloads.items.size
             SettingRow("Téléchargements", if (n == 0) "Films et épisodes à regarder sans Internet" else "$n élément(s) · ${com.lumo.tv.Downloads.human(com.lumo.tv.Downloads.usedBytes())}") { m.go(Screen.Downloads) }
@@ -441,4 +447,44 @@ fun DeletedCategoriesScreen(m: AppModel) {
         if (sel.isNotEmpty()) LumoButton("Restaurer ${sel.size}") { m.setDeleted(kind, deleted - sel); sel = emptySet(); m.showToast("Restauré") }
         LumoButton("Retour", primary = false) { m.back() }
     }
+}
+
+
+/** Réglages › Mes équipes : ajouter / retirer, et enregistrer leurs matchs automatiquement. */
+@Composable
+private fun TeamsDialog(m: AppModel, onDone: () -> Unit) {
+    var teams by remember { mutableStateOf(m.store.teams) }
+    var txt by remember { mutableStateOf("") }
+    var rec by remember { mutableStateOf(m.store.teamsRecord) }
+    val scope = rememberCoroutineScope()
+    fun save() {
+        m.store.teams = teams; m.store.teamsRecord = rec
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { m.checkTeams() }
+        onDone()
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { save() }, containerColor = C.Card,
+        title = { Text("Mes équipes", color = Color.White) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Tu seras prévenu avant chacun de leurs matchs trouvés dans le guide TV.", color = C.Sub, fontSize = 13.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(txt, { txt = it }, label = { Text("PSG, Algérie, Real…") }, singleLine = true, colors = lumoTextFieldColors(), modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    LumoButton("Ajouter", primary = true) { val t = txt.trim(); if (t.length >= 2 && teams.none { it.equals(t, true) }) teams = teams + t; txt = "" }
+                }
+                teams.forEach { t ->
+                    Row(Modifier.fillMaxWidth().background(Color(0xFF222222), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("⚽  $t", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text("Retirer", color = C.Red, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { teams = teams - t }.padding(6.dp))
+                    }
+                }
+                if (!m.isTv) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Enregistrer leurs matchs (chaînes avec rattrapage)", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Switch(checked = rec, onCheckedChange = { rec = it })
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { save() }) { Text("OK", color = C.Red) } }
+    )
 }

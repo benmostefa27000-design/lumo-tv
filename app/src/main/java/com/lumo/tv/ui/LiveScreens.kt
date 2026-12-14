@@ -579,6 +579,28 @@ fun SportScreen(m: AppModel) {
     Column(Modifier.fillMaxSize().padding(top = if (m.isTv) 24.dp else 10.dp)) {
         Text("⚽ Sport", color = Color.White, fontSize = if (m.isTv) 28.sp else 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = pad))
         Text("Matchs en direct et à venir sur les chaînes sport de ton abonnement", color = C.Sub, fontSize = 14.sp, modifier = Modifier.padding(horizontal = pad, vertical = 4.dp))
+        // Tes équipes : leurs prochains matchs (rappel automatique)
+        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { m.checkTeams() } }
+        val tms = m.teamMatches
+        if (m.store.teams.isEmpty()) Text("Astuce : ajoute tes équipes dans Réglages › Mes équipes pour être prévenu de leurs matchs.", color = C.Sub, fontSize = 12.sp, modifier = Modifier.padding(horizontal = pad, vertical = 2.dp))
+        else if (tms.isNotEmpty()) {
+            Text("Tes équipes", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = pad, top = 8.dp))
+            androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = pad, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(tms.size) { i ->
+                    val tm = tms[i]; val e = tm.hit.entry
+                    val onAir = e.start <= now && e.end > now
+                    FocusBox(modifier = Modifier.width(if (m.isTv) 300.dp else 240.dp), scale = 1.03f, onClick = {
+                        if (onAir) m.go(Screen.Player(Playable.Live(listOf(tm.hit.stream), 0))) else m.toggleReminder(tm.hit.stream, e)
+                    }) { f ->
+                        Column(Modifier.fillMaxWidth().background(if (f) Color(0xFF2A2A2A) else Color(0xFF1B1F2A)).padding(12.dp)) {
+                            Text(if (onAir) "EN DIRECT" else (hhmm.format(Date(e.start)) + " · " + day.format(Date(e.start))), color = if (onAir) C.Red else Color(0xFF8FB4FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(e.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(tm.team + " · " + tm.hit.stream.name.substringAfter("|").trim() + if (m.hasReminder(tm.hit.stream.id, e.start)) "  🔔" else "", color = C.Sub, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
         val ev = events
         when {
             ev == null -> Loading("Recherche des matchs dans le guide…")

@@ -350,6 +350,8 @@ class AppModel(private val context: Context) {
 
     // ---------- Catalogue ----------
 
+    private var teamsLoop = false
+
     fun loadCatalog(force: Boolean) {
         val c = client ?: return
         loading = true
@@ -376,6 +378,13 @@ class AppModel(private val context: Context) {
                 try { pass(force) } finally { c.preferCache = false }
                 loading = false
                 warmSearch()
+                if (!teamsLoop) {
+                    teamsLoop = true
+                    scope.launch(Dispatchers.IO) {
+                        kotlinx.coroutines.delay(20_000)
+                        while (true) { try { checkTeams() } catch (_: Throwable) { }; kotlinx.coroutines.delay(6 * 3600_000L) }
+                    }
+                }
                 if (c.staleSeen) {
                     c.staleSeen = false
                     try { pass(false); warmSearch() } catch (_: Exception) { }
@@ -840,17 +849,55 @@ class AppModel(private val context: Context) {
      * Le programme est récupéré dans le rattrapage du fournisseur après sa fin (+ 3 min) : aucune connexion en plus
      * pendant que tu regardes, et la qualité est celle d'origine. Il arrive dans « Téléchargements ».
      */
-    fun recordProgram(s: LiveStream, e: EpgEntry) {
-        if (isTv) { showToast("Les enregistrements se lancent depuis le téléphone"); return }
+    fun recordProgram(s: LiveStream, e: EpgEntry, quiet: Boolean = false) {
+        if (isTv) { if (!quiet) showToast("Les enregistrements se lancent depuis le téléphone"); return }
         if (!s.archive) { showToast("Cette chaîne n'a pas de rattrapage : enregistrement impossible"); return }
         val c = client ?: return
         val id = "rec" + (s.id + "_" + e.start).hashCode().toLong().and(0xffffffffL)
-        if (Downloads.get("vod_$id") != null) { showToast("Déjà enregistré ou prévu : voir Téléchargements"); return }
+        if (Downloads.get("vod_$id") != null) { if (!quiet) showToast("Déjà enregistré ou prévu : voir Téléchargements"); return }
         val day = java.text.SimpleDateFormat("EEE d MMM · HH:mm", java.util.Locale.FRANCE).format(java.util.Date(e.start))
         val item = DlItem("vod_$id", "movie", id, e.title.ifBlank { s.name }, "${s.name} · $day", s.icon, "ts",
             c.timeshiftUrl(s.id, e), "orig", notBefore = if (e.end > System.currentTimeMillis()) e.end + 3 * 60_000L else 0L)
         Downloads.enqueue(item, store.dlWifiOnly)
-        showToast(if (item.notBefore > 0) "Enregistrement prévu : récupéré à la fin du programme" else "Enregistrement lancé")
+        if (!quiet) showToast(if (item.notBefore > 0) "Enregistrement prévu : récupéré à la fin du programme" else "Enregistrement lancé")
+    }
+
+    // ---------- Mes équipes : alerte (et enregistrement) de leurs matchs ----------
+    data class TeamMatch(val team: String, val hit: ProgHit)
+    var teamMatches by mutableStateOf<List<TeamMatch>>(emptyList())
+
+    /** Cherche les matchs des équipes suivies dans le guide (48 h) et programme les rappels / enregistrements. */
+    suspend fun checkTeams() {
+        val teams = store.teams
+        if (teams.isEmpty()) { teamMatches = emptyList(); return }
+        val now = System.currentTimeMillis()
+        val found = mutableListOf<TeamMatch>()
+        for (t in teams) {
+            val hits = try { searchPrograms(t) } catch (_: Throwable) { emptyList() }
+            hits.filter { it.entry.end > now && sportProg.containsMatchIn(it.entry.title + " " + it.entry.desc) || it.entry.end > now && hits.size <= 6 }
+                .forEach { found.add(TeamMatch(t, it)) }
+        }
+        val list = found.distinctBy { it.hit.entry.title.lowercase().trim() + it.hit.entry.start / 600_000 }.sortedBy { it.hit.entry.start }
+        withContext(Dispatchers.Main) { teamMatches = list }
+        // Rappels (et enregistrements) une seule fois par match
+        val seen = store.teamsSeen.toMutableSet()
+        var changed = false
+        for (tm in list) {
+            val e = tm.hit.entry; val st = tm.hit.stream
+            val k = st.id + "_" + e.start
+            if (k in seen || e.start <= now) continue
+            seen += k; changed = true
+            withContext(Dispatchers.Main) {
+                if (!hasReminder(st.id, e.start)) {
+                    val l = store.reminders().toMutableList()
+                    l.add(JSONObject().put("stream", st.id).put("start", e.start).put("title", e.title).put("channel", st.name))
+                    store.saveReminders(l)
+                    Reminders.schedule(context, (st.id + e.start).hashCode(), st.id, st.name, "⚽ ${tm.team} : ${e.title}", e.start)
+                }
+                if (store.teamsRecord && !isTv && st.archive) recordProgram(st, e, quiet = true)
+            }
+        }
+        if (changed) store.teamsSeen = seen.filter { it.substringAfterLast('_').toLongOrNull()?.let { s -> s > now - 7 * 24 * 3600_000L } ?: false }.toSet()
     }
 
     // ---------- Recherche dans le programme TV ----------

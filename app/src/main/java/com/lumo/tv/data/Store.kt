@@ -83,6 +83,21 @@ class Store(context: Context) {
         get() = try { Account.fromJson(JSONObject(prefs.getString("account", "") ?: "")) } catch (e: Exception) { null }
         set(v) { prefs.edit().putString("account", v?.toJson()?.toString() ?: "").apply(); version++ }
 
+    /** Équipes suivies (« PSG, Algérie ») : alerte avant chaque match trouvé dans le guide. */
+    var teams: List<String>
+        get() = (prefs.getString("teams", "") ?: "").split("\n").map { it.trim() }.filter { it.isNotBlank() }
+        set(v) { prefs.edit().putString("teams", v.joinToString("\n")).apply(); version++ }
+
+    /** Enregistrer automatiquement les matchs des équipes suivies (téléphone, chaînes avec rattrapage). */
+    var teamsRecord: Boolean
+        get() = prefs.getBoolean("teamsRecord", false)
+        set(v) { prefs.edit().putBoolean("teamsRecord", v).apply(); version++ }
+
+    /** Matchs déjà traités (pour ne pas reprogrammer deux fois). */
+    var teamsSeen: Set<String>
+        get() = prefs.getStringSet("teamsSeen", emptySet()) ?: emptySet()
+        set(v) { prefs.edit().putStringSet("teamsSeen", v).apply() }
+
     /** Téléchargements : seulement en Wi-Fi (activé par défaut, pour ne pas vider le forfait). */
     var dlWifiOnly: Boolean
         get() = prefs.getBoolean("dlWifiOnly", true)
