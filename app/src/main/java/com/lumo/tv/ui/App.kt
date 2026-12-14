@@ -78,6 +78,7 @@ fun LumoApp(m: AppModel) {
                 Screen.Downloads -> DownloadsScreen(m)
                 is Screen.TvGuide -> GuideGridScreen(m, s.list, s.title)
                 Screen.Sport -> SportScreen(m)
+                Screen.Multiview -> MultiviewScreen(m)
                 Screen.Categories -> CategoriesScreen(m)
                 Screen.Sources -> SourcesScreen(m)
                 Screen.DeletedCategories -> DeletedCategoriesScreen(m)

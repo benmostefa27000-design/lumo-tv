@@ -42,6 +42,8 @@ sealed interface Screen {
     /** Guide TV en grille (chaînes × heures) pour une liste de chaînes. */
     data class TvGuide(val list: List<LiveStream>, val title: String) : Screen
     data object Sport : Screen
+    /** Multivision : plusieurs chaînes à l'écran. */
+    data object Multiview : Screen
     data object Categories : Screen
     data object Sources : Screen
     data object DeletedCategories : Screen
@@ -351,6 +353,14 @@ class AppModel(private val context: Context) {
     // ---------- Catalogue ----------
 
     private var teamsLoop = false
+
+    /** Chaînes de la multivision (4 au plus). */
+    val multiview = androidx.compose.runtime.mutableStateListOf<LiveStream>()
+    fun openMultiview(add: LiveStream? = null) {
+        if (add != null && multiview.none { it.id == add.id } && multiview.size < 4) multiview.add(add)
+        if (current is Screen.Player) back()
+        go(Screen.Multiview)
+    }
 
     fun loadCatalog(force: Boolean) {
         val c = client ?: return

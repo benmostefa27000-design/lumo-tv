@@ -70,6 +70,7 @@ private const val REPLAY = "__replay"
 private const val AUTO = "__auto"
 private const val GUIDE = "__guide"
 private const val SPORT = "__sport"
+private const val MULTI = "__multi"
 
 @Composable
 fun LiveScreen(m: AppModel) {
@@ -110,11 +111,12 @@ fun LiveScreen(m: AppModel) {
     val sortLabel = "⇅ " + (sortLabels[sortMode] ?: "Ordre TNT")
     val hasReplay = remember(m.live, visibleIds) { m.live.any { it.archive && it.catId in visibleIds } }
     // Téléphone : liste « Voiture » (chaînes légères pour Fermata Auto)
-    val catItems = listOf(GUIDE to "📅 Guide TV", SPORT to "⚽ Sport", FAV to "★ Favoris") + (if (!m.isTv) listOf(AUTO to "🚗 Voiture") else emptyList()) + (if (hasReplay) listOf(REPLAY to "⟲ Rattrapage") else emptyList()) + cats.map { it.id to it.name }
+    val catItems = listOf(GUIDE to "📅 Guide TV", SPORT to "⚽ Sport", MULTI to "🖥 Multivision", FAV to "★ Favoris") + (if (!m.isTv) listOf(AUTO to "🚗 Voiture") else emptyList()) + (if (hasReplay) listOf(REPLAY to "⟲ Rattrapage") else emptyList()) + cats.map { it.id to it.name }
     // « Guide TV » : ouvre la grille (favoris, sinon la catégorie en cours) puis revient sur la catégorie d'avant
     var prevSel by remember { mutableStateOf(sel) }
     LaunchedEffect(sel) {
         if (sel == SPORT) { sel = prevSel; m.go(Screen.Sport); return@LaunchedEffect }
+        if (sel == MULTI) { sel = prevSel; m.openMultiview(); return@LaunchedEffect }
         if (sel == GUIDE) {
             val base = when (prevSel) {
                 FAV, GUIDE -> m.live.filter { it.id in favs }

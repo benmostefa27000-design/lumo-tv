@@ -928,6 +928,7 @@ fun PlayerScreen(m: AppModel, start: Playable) {
                 IconPill("Image : " + modeNames[videoMode], active = videoMode != 0, onClick = { nextVideoMode() }) { drawAspect() }
                 IconPill("Synchro du son", active = avDelay != 0, onClick = { panel = !panel }) { drawSync() }
                 if ((item as Playable.Live).list.size > 1) IconPill("Chaînes", active = chanList, onClick = { chanList = !chanList }) { drawChannels() }
+                if (curStream != null) IconPill("Multivision", onClick = { player.stop(); m.closeMediaConnections(); m.openMultiview(curStream) }) { drawMulti() }
             }
         }
 
@@ -1220,6 +1221,7 @@ fun PlayerScreen(m: AppModel, start: Playable) {
                 entry(modeNames[videoMode], active = videoMode != 0, onClick = { nextVideoMode() }) { drawAspect() }
                 entry("Synchro son", active = avDelay != 0, onClick = { tvMenu = false; panel = true }) { drawSync() }
                 if (live != null && live.list.size > 1) entry("Chaînes", onClick = { tvMenu = false; chanList = true }) { drawChannels() }
+                if (curStream != null) entry("Multivision", onClick = { tvMenu = false; player.stop(); m.closeMediaConnections(); m.openMultiview(curStream) }) { drawMulti() }
             }
         }
 
@@ -1374,6 +1376,15 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSubtitles() {
     drawLine(Color.White, androidx.compose.ui.geometry.Offset(w * 0.22f, h * 0.62f), androidx.compose.ui.geometry.Offset(w * 0.6f, h * 0.62f), strokeWidth = sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
 }
 
+
+/** Multivision : 4 petits écrans. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMulti() {
+    val w = size.width; val h = size.height
+    val g = w * 0.05f; val bw = w * 0.26f; val bh = h * 0.20f
+    for (r in 0..1) for (c in 0..1) drawRoundRect(Color.White,
+        topLeft = androidx.compose.ui.geometry.Offset(w * 0.22f + c * (bw + g), h * 0.27f + r * (bh + g)),
+        size = androidx.compose.ui.geometry.Size(bw, bh), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.03f))
+}
 
 /** Retour en arrière : deux triangles vers la gauche. */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRewind() {
