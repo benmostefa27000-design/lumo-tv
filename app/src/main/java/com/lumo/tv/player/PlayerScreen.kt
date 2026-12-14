@@ -578,9 +578,6 @@ fun PlayerScreen(m: AppModel, start: Playable) {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 paused = !playWhenReady
                 m.updatePip(playWhenReady, m.pipCanStep)
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (item !is Playable.Live) return
                 if (!playWhenReady) { livePausedAt = System.currentTimeMillis(); return }
                 val at = livePausedAt; livePausedAt = 0L
