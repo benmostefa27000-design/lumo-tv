@@ -6,16 +6,39 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import com.lumo.tv.ui.LumoApp
+import com.lumo.tv.ui.SafeStartScreen
 import kotlinx.coroutines.launch
 
 private const val PIP_ACTION = "com.lumo.tv.PIP_CONTROL"
 
 class MainActivity : ComponentActivity() {
     lateinit var model: AppModel
+    private val ready get() = ::model.isInitialized
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Crash.install(applicationContext)
+        // Mode secours : l'appli a planté au démarrage précédent → on montre l'erreur AVANT de charger le reste
+        val report = Crash.pending(applicationContext)
+        if (Boot.crashedLast && report != null) {
+            setContent { SafeStartScreen(report, onContinue = { Crash.clear(applicationContext); Boot.markOk(applicationContext); startNormal() }, onRepair = { repair() }) }
+            return
+        }
+        startNormal()
+    }
+
+    /** « Réparer » : annule les téléchargements en attente et vide le cache du catalogue (rien de personnel n'est effacé). */
+    private fun repair(): String {
+        val done = mutableListOf<String>()
+        try { androidx.work.WorkManager.getInstance(applicationContext).cancelAllWork(); done += "téléchargements en attente annulés" } catch (_: Throwable) { }
+        try {
+            cacheDir.listFiles()?.filter { it.name != "images" }?.forEach { it.deleteRecursively() }
+            done += "cache du catalogue vidé"
+        } catch (_: Throwable) { }
+        return if (done.isEmpty()) "Rien à réparer" else done.joinToString(", ").replaceFirstChar { it.uppercase() }
+    }
+
+    private fun startNormal() {
         Downloads.init(applicationContext)
         model = AppModel(applicationContext)
         // Images : moins de mémoire sur TV (Fire Stick = peu de RAM), cache disque pour ne pas retélécharger
@@ -39,11 +62,16 @@ class MainActivity : ComponentActivity() {
         model.onPipStateChanged = {
             if (android.os.Build.VERSION.SDK_INT >= 26 && model.pip) try { setPictureInPictureParams(pipParams()) } catch (_: Exception) { }
         }
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        // Démarrage réussi après 12 s : on sort du mode surveillance
+        h.postDelayed({ Boot.markOk(applicationContext) }, 12_000)
+        // Reprise des téléchargements en attente (WorkManager lancé à la main, sans risque pour l'ouverture)
+        h.postDelayed({ try { androidx.work.WorkManager.getInstance(applicationContext) } catch (_: Throwable) { } }, 5_000)
     }
 
     private val pipReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: Intent) {
-            i.getStringExtra("a")?.let { model.pipEvents.tryEmit(it) }
+            if (::model.isInitialized) i.getStringExtra("a")?.let { model.pipEvents.tryEmit(it) }
         }
     }
 
@@ -77,13 +105,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIntent(intent)
+        if (ready) handleIntent(intent)
     }
 
     /** QR code de la TV scanné avec le téléphone : lumo://pair?code=XXXXXX, ou rappel touché. */
     // Touche Recherche / micro de certaines télécommandes → recherche vocale
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
-        if (keyCode == android.view.KeyEvent.KEYCODE_SEARCH) { model.openSearch(voice = true); return true }
+        if (ready && keyCode == android.view.KeyEvent.KEYCODE_SEARCH) { model.openSearch(voice = true); return true }
         return super.onKeyDown(keyCode, event)
     }
 
@@ -135,7 +163,7 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         // Mini-lecteur quand on quitte l'appli pendant une vidéo (téléphone)
-        if (!model.isTv && model.current is Screen.Player && android.os.Build.VERSION.SDK_INT >= 26) {
+        if (ready && !model.isTv && model.current is Screen.Player && android.os.Build.VERSION.SDK_INT >= 26) {
             try {
                 enterPictureInPictureMode(pipParams())
             } catch (_: Exception) { }
@@ -144,21 +172,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        model.pip = isInPictureInPictureMode
+        if (ready) model.pip = isInPictureInPictureMode
     }
 
     override fun onStart() {
         super.onStart()
-        model.appStopped = false
+        if (ready) model.appStopped = false
     }
 
     override fun onStop() {
         super.onStop()
-        model.appStopped = true
+        if (ready) model.appStopped = true
     }
 
     override fun onResume() {
         super.onResume()
-        lifecycleScope.launch { model.syncNow() }
+        if (ready) lifecycleScope.launch { model.syncNow() }
     }
 }

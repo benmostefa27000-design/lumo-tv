@@ -22,6 +22,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application
+        android:name=".LumoApplication"
         android:allowBackup="true"
         android:banner="@drawable/banner"
         android:icon="@drawable/ic_launcher"
@@ -69,6 +70,17 @@
         </activity>
 
         <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <!-- WorkManager démarré à la main (voir LumoApplication) : un souci de téléchargement ne bloque plus l'ouverture -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
         <!-- Téléchargements : le travail en arrière-plan s'affiche en notification (type « synchronisation de données ») -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

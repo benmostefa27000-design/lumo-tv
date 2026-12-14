@@ -10,7 +10,11 @@ import java.io.StringWriter
 object Crash {
     private fun file(ctx: Context) = File(ctx.filesDir, "last_crash.txt")
 
+    private var installed = false
+
     fun install(ctx: Context) {
+        if (installed) return
+        installed = true
         val app = ctx.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
