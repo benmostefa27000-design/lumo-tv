@@ -83,12 +83,22 @@ fun SearchScreen(m: AppModel) {
     val live = res.live
     val cardW = if (m.isTv) 140.dp else 108.dp
     val pad = if (m.isTv) 48.dp else 16.dp
+    // Recherche dans le programme TV (en cours, plus tard, à revoir) : plus lente, elle arrive après le reste
+    var progs by remember { mutableStateOf<List<AppModel.ProgHit>>(emptyList()) }
+    LaunchedEffect(q) {
+        progs = emptyList()
+        if (q.trim().length < 3) return@LaunchedEffect
+        kotlinx.coroutines.delay(600)
+        progs = m.searchPrograms(q)
+    }
+    val hm = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
+    val dayFmt = remember { SimpleDateFormat("EEE d", Locale.FRANCE) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 16.dp)) {
         item {
             OutlinedTextField(
                 q, { q = it },
-                label = { Text("Film, série ou chaîne") },
+                label = { Text("Film, série, chaîne ou programme") },
                 singleLine = true,
                 colors = lumoTextFieldColors(),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
@@ -106,7 +116,41 @@ fun SearchScreen(m: AppModel) {
             }
         }
         if (searching && vods.isEmpty() && series.isEmpty() && live.isEmpty()) item { Empty("Recherche…") }
-        else if (q.trim().length >= 2 && vods.isEmpty() && series.isEmpty() && live.isEmpty()) item { Empty("Aucun résultat pour « $q »") }
+        else if (q.trim().length >= 2 && vods.isEmpty() && series.isEmpty() && live.isEmpty() && progs.isEmpty()) item { Empty("Aucun résultat pour « $q »") }
+        if (progs.isNotEmpty()) {
+            item { SectionTitle("Au programme", Modifier.padding(start = pad, top = 18.dp, bottom = 8.dp)) }
+            items(progs, key = { "p" + it.stream.id + "_" + it.entry.start }) { h ->
+                val now = System.currentTimeMillis()
+                val e = h.entry
+                val onAir = e.start <= now && e.end > now
+                val past = e.end <= now
+                val reminded = m.hasReminder(h.stream.id, e.start)
+                val tag = when {
+                    onAir -> "EN DIRECT"
+                    past -> "À REVOIR"
+                    reminded -> "RAPPEL ✓"
+                    else -> "RAPPEL"
+                }
+                val tagColor = when { onAir -> C.Red; past -> Color(0xFF3A6EA5); else -> Color(0xFF3A3A3A) }
+                val dayLabel = if (java.util.Date(e.start).let { d -> android.text.format.DateUtils.isToday(d.time) }) "" else dayFmt.format(java.util.Date(e.start)) + " · "
+                FocusBox(modifier = Modifier.padding(horizontal = pad, vertical = 3.dp).fillMaxWidth(), scale = 1.02f, onClick = {
+                    when {
+                        onAir -> m.go(Screen.Player(Playable.Live(listOf(h.stream), 0)))
+                        past -> m.go(Screen.Player(Playable.Replay(h.stream, e)))
+                        else -> m.toggleReminder(h.stream, e)
+                    }
+                }) { f ->
+                    Row(Modifier.fillMaxWidth().background(if (f) Color(0xFF2A2A2A) else C.Card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(e.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("$dayLabel${hm.format(java.util.Date(e.start))}–${hm.format(java.util.Date(e.end))} · ${h.stream.name}", color = C.Sub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(tag, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 8.dp).background(tagColor, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
+                }
+            }
+        }
         if (vods.isNotEmpty()) item {
             CompositionLocalProvider(LocalPad provides pad) {
                 RowSection("Films") { items(vods, key = { it.id }) { v -> PosterCard(v.name, v.icon, cardW, kind = "movie") { m.go(Screen.MovieDetail(v)) } } }

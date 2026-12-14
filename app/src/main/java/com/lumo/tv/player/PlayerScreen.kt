@@ -438,6 +438,22 @@ fun PlayerScreen(m: AppModel, start: Playable) {
         if (m.isTv && !panel && errorMsg == null) { delay(120); try { rootFr.requestFocus() } catch (_: Exception) { } }
     }
 
+    // Bascule auto : versions déjà essayées pour cette chaîne (remis à zéro quand on change de chaîne)
+    val tried = remember { mutableSetOf<String>() }
+    LaunchedEffect(item) { tried.clear() }
+    /** La chaîne coupe : on passe sur une autre version de la même chaîne (secours, autre qualité). Faux s'il n'y en a plus. */
+    fun failover(): Boolean {
+        val it = item as? Playable.Live ?: return false
+        val cur = down?.takeIf { d -> d.first == it }?.second ?: it.list[it.index]
+        tried.add(cur.id)
+        val next = m.alternates(it.list[it.index]).firstOrNull { a -> a.id !in tried } ?: return false
+        tried.add(next.id)
+        stalls.clear(); stallStart = 0L
+        down = it to next
+        m.showToast("Chaîne coupée : bascule sur ${next.name}")
+        return true
+    }
+
     /** Passe sur la version plus légère suivante de la chaîne en cours. Faux s'il n'y en a pas. */
     fun stepDown(): Boolean {
         val it = item as? Playable.Live ?: return false
@@ -456,7 +472,10 @@ fun PlayerScreen(m: AppModel, start: Playable) {
             val now = System.currentTimeMillis()
             stalls.removeAll { now - it > 90_000 }
             val longStall = player.playbackState == Player.STATE_BUFFERING && stallStart > 0 && now - stallStart > 7000
-            if (longStall || stalls.size >= 3) stepDown()
+            if (longStall || stalls.size >= 3) {
+                // D'abord plus léger ; si rien de plus léger et que ça bloque toujours (15 s) : autre version de la chaîne
+                if (!stepDown() && player.playbackState == Player.STATE_BUFFERING && stallStart > 0 && now - stallStart > 15_000) failover()
+            }
         }
     }
 
@@ -521,6 +540,15 @@ fun PlayerScreen(m: AppModel, start: Playable) {
         }
     }
 
+    // Direct coupé (réseau, serveur) : on retente tout seul toutes les 8 s, 6 fois
+    var reconnects by remember { mutableIntStateOf(0) }
+    LaunchedEffect(errorMsg, reconnects) {
+        val msg = errorMsg ?: return@LaunchedEffect
+        if (item !is Playable.Live || !msg.startsWith("Lecture impossible") || reconnects >= 6) return@LaunchedEffect
+        delay(8000)
+        if (errorMsg == msg) { reconnects++; retries = 0; tried.clear(); down = null; errorMsg = null; load(item, false) }
+    }
+
     // La télécommande va sur les boutons quand un message s'affiche
     LaunchedEffect(errorMsg) {
         if (errorMsg != null) { delay(150); try { errorFr.requestFocus() } catch (_: Exception) { } }
@@ -548,7 +576,7 @@ fun PlayerScreen(m: AppModel, start: Playable) {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) { retries = 0; busyRetry = 0; busyCountdown = 0; busySince = 0L; readyOnce = true; stallStart = 0L }
+                if (state == Player.STATE_READY) { reconnects = 0; retries = 0; busyRetry = 0; busyCountdown = 0; busySince = 0L; readyOnce = true; stallStart = 0L }
                 if (state == Player.STATE_BUFFERING && readyOnce && item is Playable.Live) {
                     val now = System.currentTimeMillis(); stallStart = now; stalls.add(now)
                 }
@@ -589,9 +617,9 @@ fun PlayerScreen(m: AppModel, start: Playable) {
                     if (!isLive && pos > 0) player.seekTo(pos)
                     player.play()
                 } else {
-                    // Direct : avant d'abandonner, on essaie une version plus légère de la chaîne
-                    if (isLive && stepDown()) { retries = 0; return }
-                    errorMsg = "Lecture impossible : ${error.errorCodeName}"
+                    // Direct : avant d'abandonner, on essaie une autre version de la chaîne (secours, plus légère…)
+                    if (isLive && (failover() || stepDown())) { retries = 0; return }
+                    errorMsg = if (isLive) "Lecture impossible : ${error.errorCodeName}. Nouvelle tentative automatique…" else "Lecture impossible : ${error.errorCodeName}"
                 }
             }
         }

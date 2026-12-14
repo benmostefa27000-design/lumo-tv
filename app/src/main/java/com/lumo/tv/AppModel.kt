@@ -662,6 +662,20 @@ class AppModel(private val context: Context) {
             .sortedWith(compareByDescending<LiveStream> { qualityRank(it.name) }.thenBy { if (it.catId == s.catId) 0 else 1 })
     }
 
+    /**
+     * Toutes les autres versions de la même chaîne (bascule auto quand elle coupe) :
+     * d'abord la même qualité (chaîne de secours, autre catégorie), puis plus légère, puis plus lourde.
+     */
+    fun alternates(s: LiveStream): List<LiveStream> {
+        val b = baseName(s.name)
+        if (b.isBlank()) return emptyList()
+        val r = qualityRank(s.name)
+        val ok = allowedCatIds("live")
+        return live.filter { it.id != s.id && it.catId in ok && baseName(it.name) == b }
+            .sortedWith(compareBy<LiveStream> { val q = qualityRank(it.name); when { q == r -> 0; q < r -> 1 + (r - q); else -> 100 + q } }
+                .thenBy { if (it.catId == s.catId) 0 else 1 })
+    }
+
     /** Ajoute à « Voiture » la version la plus légère de chaque chaîne favorite. Renvoie le nombre ajouté. */
     fun fillAutoFromFavs(): Int {
         val favIds = store.favs(pid, "live")
@@ -820,6 +834,36 @@ class AppModel(private val context: Context) {
 
     fun norm(s: String): String =
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(accents, "")
+
+    // ---------- Recherche dans le programme TV ----------
+    data class ProgHit(val stream: LiveStream, val entry: EpgEntry)
+
+    /** Programmes (déjà passés avec rattrapage, en cours, ou dans les 2 jours) dont le titre contient le texte cherché. */
+    suspend fun searchPrograms(q: String): List<ProgHit> = withContext(Dispatchers.IO) {
+        val c = client ?: return@withContext emptyList()
+        val nq = norm(q).trim()
+        if (nq.length < 3) return@withContext emptyList()
+        val allowed = allowedCatIds("live")
+        // Une version par chaîne (de préférence HD, plus fiable que la 4K)
+        val chans = live.filter { it.catId in allowed }
+            .sortedBy { kotlin.math.abs(qualityRank(it.name) - 2) }.distinctBy { baseName(it.name) }
+        val now = System.currentTimeMillis()
+        val out = mutableListOf<ProgHit>()
+        for (st in chans) {
+            val l = try { c.guideOnly(st) } catch (_: Throwable) { emptyList() }
+            for (e in l) {
+                if (e.start >= now + 48 * 3600_000L) continue
+                val past = e.end <= now
+                if (past && (!st.archive || e.end < now - 3 * 24 * 3600_000L)) continue
+                if (norm(e.title).contains(nq)) out.add(ProgHit(st, e))
+            }
+            if (out.size > 400) break
+        }
+        out.distinctBy { baseName(it.stream.name) + "|" + it.entry.start / 60_000 }
+            .sortedWith(compareBy<ProgHit>({ when { it.entry.start <= now && it.entry.end > now -> 0; it.entry.start > now -> 1; else -> 2 } },
+                { if (it.entry.start > now) it.entry.start else -it.entry.start }))
+            .take(60)
+    }
 
     data class SearchResults(val vods: List<Vod> = emptyList(), val series: List<Series> = emptyList(), val live: List<LiveStream> = emptyList())
 
