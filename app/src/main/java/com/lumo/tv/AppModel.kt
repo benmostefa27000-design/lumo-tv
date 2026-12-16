@@ -887,11 +887,25 @@ class AppModel(private val context: Context) {
         val found = mutableListOf<TeamMatch>()
         for (t in teams) {
             val hits = try { searchPrograms(t) } catch (_: Throwable) { emptyList() }
-            hits.filter { it.entry.end > now && sportProg.containsMatchIn(it.entry.title + " " + it.entry.desc) || it.entry.end > now && hits.size <= 6 }
-                .forEach { found.add(TeamMatch(t, it)) }
+            hits.filter { it.entry.end > now && isTeamMatch(t, it) }.forEach { found.add(TeamMatch(t, it)) }
         }
         val list = found.distinctBy { it.hit.entry.title.lowercase().trim() + it.hit.entry.start / 600_000 }.sortedBy { it.hit.entry.start }
         withContext(Dispatchers.Main) { teamMatches = list }
+        // Ménage : rappels / enregistrements posés à tort par l'ancienne détection (émissions, journaux…)
+        val valid = list.map { it.hit.stream.id + "_" + it.hit.entry.start }.toSet()
+        val wrong = store.teamsSeen.filter { k -> k !in valid && (k.substringAfterLast('_').toLongOrNull() ?: 0L) > now }
+        if (wrong.isNotEmpty()) withContext(Dispatchers.Main) {
+            val rl = store.reminders().toMutableList()
+            for (k in wrong) {
+                val sid = k.substringBeforeLast('_'); val st = k.substringAfterLast('_').toLongOrNull() ?: continue
+                rl.removeAll { it.optString("stream") == sid && it.optLong("start") == st }
+                Reminders.cancel(context, (sid + st).hashCode())
+                val recId = "rec" + (sid + "_" + st).hashCode().toLong().and(0xffffffffL)
+                if (Downloads.get("vod_$recId")?.state == "scheduled") Downloads.remove("vod_$recId")
+            }
+            store.saveReminders(rl)
+            store.teamsSeen = store.teamsSeen - wrong.toSet()
+        }
         // Rappels (et enregistrements) une seule fois par match
         val seen = store.teamsSeen.toMutableSet()
         var changed = false
@@ -911,6 +925,28 @@ class AppModel(private val context: Context) {
             }
         }
         if (changed) store.teamsSeen = seen.filter { it.substringAfterLast('_').toLongOrNull()?.let { s -> s > now - 7 * 24 * 3600_000L } ?: false }.toSet()
+    }
+
+    // Émissions qui citent une équipe sans être un match
+    private val notAMatch = Regex("(?i)(journal|\\bjt\\b|info|actu|magazine|mag\\b|resume|résumé|best of|replay|debat|débat|plateau|emission|émission|talk|bonjour|matinale|meteo|météo|documentaire|reportage|avant[- ]match|apres[- ]match|après[- ]match|tirage|conference|conférence)")
+
+    /**
+     * Vrai match de l'équipe : le titre est une affiche « Algérie - Nigeria », « Maroc / Algérie », « Algérie vs … »,
+     * dans un contexte sportif (titre/description sportifs ou chaîne de sport) — jamais un journal, une émission
+     * ou le simple nom de la chaîne (« Canal Algérie »).
+     */
+    private fun isTeamMatch(team: String, h: ProgHit): Boolean {
+        val n = norm(team).trim()
+        val t = norm(h.entry.title)
+        if (n.isBlank() || !t.contains(n)) return false
+        if (notAMatch.containsMatchIn(t)) return false
+        val chan = norm(baseName(h.stream.name)).trim()
+        if (chan.isNotBlank() && t.contains(chan)) return false
+        val sep = "(\\s*(-|–|—|/)\\s*|\\s+(vs\\.?|v\\.?|contre|x|×)\\s+)"
+        val esc = Regex.escape(n)
+        val versus = Regex("$esc$sep[a-z0-9]|[a-z0-9)]$sep$esc").containsMatchIn(t)
+        val sporty = sportProg.containsMatchIn(h.entry.title + " " + h.entry.desc) || sportChan.containsMatchIn(h.stream.name)
+        return versus && sporty
     }
 
     // ---------- Recherche dans le programme TV ----------
