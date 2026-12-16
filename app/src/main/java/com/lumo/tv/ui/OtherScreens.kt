@@ -361,21 +361,26 @@ fun CategoriesScreen(m: AppModel) {
             kinds.forEach { (k, label) -> Chip(label, kind == k) { kind = k; sel = emptySet(); q = "" } }
         }
         OutlinedTextField(q, { q = it }, label = { Text("Filtrer (ex : DE, UK, 4K…)") }, singleLine = true, colors = lumoTextFieldColors(), modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FocusBox(scale = 1.03f, onClick = { sel = if (allOn) sel - vis.map { it.id }.toSet() else sel + vis.map { it.id } }) { _ ->
+        // Écrans étroits (téléphones) : textes sur une seule ligne, « Supprimées » passe en dessous
+        val deletedLink: @Composable () -> Unit = {
+            FocusBox(scale = 1.03f, onClick = { m.go(Screen.DeletedCategories) }) { _ ->
+                Text("Supprimées (${deleted.size}) ›", color = C.Sub, maxLines = 1, softWrap = false, modifier = Modifier.padding(10.dp))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FocusBox(modifier = Modifier.weight(1f, fill = false), scale = 1.03f, onClick = { sel = if (allOn) sel - vis.map { it.id }.toSet() else sel + vis.map { it.id } }) { _ ->
                 Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     CheckBoxBox(allOn, partial = selVis > 0 && !allOn)
-                    Text(if (allOn) "Tout désélectionner" else if (nq.isNotEmpty()) "Sélectionner les ${vis.size} résultats" else "Tout sélectionner (${vis.size})", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(if (allOn) "Tout désélectionner" else if (nq.isNotEmpty()) "Sélectionner les ${vis.size} résultats" else "Tout sélectionner (${vis.size})",
+                        color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             FocusBox(scale = 1.03f, onClick = { val ids = vis.map { it.id }.toSet(); sel = (sel - ids) + ids.filter { it !in sel } }) { _ ->
-                Text("Inverser", color = C.Sub, modifier = Modifier.padding(10.dp))
+                Text("Inverser", color = C.Sub, maxLines = 1, softWrap = false, modifier = Modifier.padding(10.dp))
             }
-            Spacer(Modifier.weight(1f))
-            FocusBox(scale = 1.03f, onClick = { m.go(Screen.DeletedCategories) }) { _ ->
-                Text("Supprimées (${deleted.size}) ›", color = C.Sub, modifier = Modifier.padding(10.dp))
-            }
+            if (m.isTv) { Spacer(Modifier.weight(1f)); deletedLink() }
         }
+        if (!m.isTv) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { deletedLink() }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items(vis, key = { it.id }) { c ->
                 val on = c.id in sel
