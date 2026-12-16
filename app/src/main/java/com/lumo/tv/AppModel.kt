@@ -938,15 +938,17 @@ class AppModel(private val context: Context) {
     private fun isTeamMatch(team: String, h: ProgHit): Boolean {
         val n = norm(team).trim()
         val t = norm(h.entry.title)
-        if (n.isBlank() || !t.contains(n)) return false
+        // Uniquement les chaînes de sport (beIN Sports, Canal+ Sport, RMC Sport, Eurosport, L'Équipe…)
+        if (!sportChan.containsMatchIn(h.stream.name)) return false
+        // Le mot exact : « algérie » oui, « algérienne » non
+        if (n.isBlank() || !Regex("(^|[^a-z0-9])${Regex.escape(n)}([^a-z0-9]|$)").containsMatchIn(t)) return false
         if (notAMatch.containsMatchIn(t)) return false
         val chan = norm(baseName(h.stream.name)).trim()
         if (chan.isNotBlank() && t.contains(chan)) return false
         val sep = "(\\s*(-|–|—|/)\\s*|\\s+(vs\\.?|v\\.?|contre|x|×)\\s+)"
         val esc = Regex.escape(n)
         val versus = Regex("$esc$sep[a-z0-9]|[a-z0-9)]$sep$esc").containsMatchIn(t)
-        val sporty = sportProg.containsMatchIn(h.entry.title + " " + h.entry.desc) || sportChan.containsMatchIn(h.stream.name)
-        return versus && sporty
+        return versus
     }
 
     // ---------- Recherche dans le programme TV ----------
