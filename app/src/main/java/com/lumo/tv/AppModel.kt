@@ -154,7 +154,7 @@ class AppModel(private val context: Context) {
         startSyncLoop()
         startCommandListener()
         sendPendingCrash()
-        checkUpdate(silent = true)
+        scope.launch { kotlinx.coroutines.delay(if (isTv) 25_000 else 8_000); checkUpdate(silent = true) }
     }
 
     // ---------- Navigation ----------

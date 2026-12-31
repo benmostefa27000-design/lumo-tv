@@ -285,7 +285,7 @@ fun HomeScreen(m: AppModel) {
         val myList = favVod.mapNotNull { vodsById[it] }.map { Triple(it.id, it.name, it.icon) to it } +
             favSer.mapNotNull { seriesById[it] }.map { Triple(it.id, it.name, it.cover) to it }
         if (myList.isNotEmpty()) item(key = "mylist") { FlowOrRow(m, "Ma liste", "fav", myList.map { it.second }, cardW) }
-        val anim = run { m.store.version; m.store.anim3d }
+        val anim = run { m.store.version; m.store.anim3d } && !m.isTv  // TV : pas de carrousel 3D (plus léger, plus fluide)
         if (anim && recentVods.size >= 3) item(key = "flow") {
             val flow = remember(recentVods) {
                 recentVods.take(25).map { v ->
@@ -299,7 +299,7 @@ fun HomeScreen(m: AppModel) {
             }
         }
         if (recentVods.isNotEmpty() && !anim) item {
-            RowSection("Films ajoutés récemment") {
+            RowSection(if (m.isTv) "Nouveautés" else "Films ajoutés récemment") {
                 items(recentVods, key = { "rv" + it.id }) { v -> PosterCard(v.name, v.icon, cardW, kind = "movie") { m.go(Screen.MovieDetail(v)) } }
             }
         }
@@ -308,11 +308,11 @@ fun HomeScreen(m: AppModel) {
             RowSection("Top 10 de la semaine") {
                 items(top10.size, key = { "t" + top10[it].id }) { i ->
                     val v = top10[i]
-                    Box(Modifier.width(cardW * 1.5f), contentAlignment = Alignment.BottomStart) {
+                    Box(Modifier.width(cardW * (if (m.isTv) 1.3f else 1.5f)), contentAlignment = Alignment.BottomStart) {
                         Text(
-                            "${i + 1}", fontSize = if (m.isTv) 120.sp else 96.sp, fontWeight = FontWeight.Black, color = Color(0xFF2A2A2E),
+                            "${i + 1}", fontSize = if (m.isTv) 72.sp else 96.sp, fontWeight = FontWeight.Black, color = Color(0xFF2A2A2E),
                             style = androidx.compose.ui.text.TextStyle(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f)),
-                            lineHeight = if (m.isTv) 110.sp else 90.sp, modifier = Modifier.offset(x = (-4).dp, y = 14.dp)
+                            lineHeight = if (m.isTv) 66.sp else 90.sp, modifier = Modifier.offset(x = (-4).dp, y = 14.dp)
                         )
                         Box(Modifier.align(Alignment.BottomEnd)) {
                             PosterCard(v.name, v.icon, cardW, kind = "movie") { m.go(Screen.MovieDetail(v)) }
@@ -321,11 +321,11 @@ fun HomeScreen(m: AppModel) {
                 }
             }
         }
-        if (recos.second.size >= 3) item(key = "recos") { FlowOrRow(m, "Parce que tu as regardé ${recos.first}", "rc", recos.second, cardW) }
+        if (!m.isTv && recos.second.size >= 3) item(key = "recos") { FlowOrRow(m, "Parce que tu as regardé ${recos.first}", "rc", recos.second, cardW) }
         if (recentSeries.isNotEmpty()) item(key = "rser") { FlowOrRow(m, "Séries mises à jour", "rs", recentSeries.take(25), cardW) }
         // Accueil allégé : après « Nouveautés », seulement les séries et les films mis à jour
         val moreVods = recentVods.drop(25).ifEmpty { recentVods }
-        if (moreVods.isNotEmpty()) item(key = "rvod") { FlowOrRow(m, "Films mis à jour", "rv", moreVods, cardW) }
+        if (!m.isTv && moreVods.isNotEmpty()) item(key = "rvod") { FlowOrRow(m, "Films mis à jour", "rv", moreVods, cardW) }
     }
     }
 }

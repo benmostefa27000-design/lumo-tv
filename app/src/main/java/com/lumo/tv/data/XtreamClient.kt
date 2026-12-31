@@ -135,13 +135,44 @@ class XtreamClient(val acc: Account, private val http: OkHttpClient, private val
     fun vodCategories(force: Boolean = false) = categories("get_vod_categories", "vod_cats", force)
     fun seriesCategories(force: Boolean = false) = categories("get_series_categories", "series_cats", force)
 
+    // ---------- Instantané du catalogue déjà trié (démarrage rapide) ----------
+    // Le JSON brut est relu seulement quand il change ; sinon on recharge une copie compacte.
+    private fun <T> snapshot(name: String, json: File, write: (java.io.DataOutputStream, T) -> Unit,
+                             read: (java.io.DataInputStream) -> T, parse: () -> List<T>): List<T> {
+        val sf = File(json.parentFile, "${acc.key()}_$name.snap")
+        val ver = com.lumo.tv.BuildConfig.VERSION_CODE
+        if (sf.exists() && json.exists() && sf.lastModified() >= json.lastModified()) {
+            try {
+                java.io.DataInputStream(sf.inputStream().buffered(65536)).use { inp ->
+                    if (inp.readInt() == ver) {
+                        val n = inp.readInt(); val out = ArrayList<T>(n)
+                        repeat(n) { out.add(read(inp)) }
+                        return out
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+        val list = parse()
+        try {
+            val tmp = File(sf.parentFile, sf.name + ".tmp")
+            java.io.DataOutputStream(tmp.outputStream().buffered(65536)).use { o ->
+                o.writeInt(ver); o.writeInt(list.size); list.forEach { write(o, it) }
+            }
+            if (sf.exists()) sf.delete(); tmp.renameTo(sf)
+        } catch (_: Exception) { }
+        return list
+    }
+
     fun liveStreams(force: Boolean = false): List<LiveStream> {
+        val f = cachedFile("live", api("get_live_streams"), SIX_HOURS, force)
+        val all = snapshot("live", f, { o, s -> o.writeUTF(s.id); o.writeInt(s.num); o.writeUTF(s.name); o.writeUTF(s.icon); o.writeUTF(s.catId); o.writeBoolean(s.archive); o.writeInt(s.archiveDays); o.writeUTF(s.epgId) },
+            { i -> LiveStream(i.readUTF(), i.readInt(), i.readUTF(), i.readUTF(), i.readUTF(), i.readBoolean(), i.readInt(), i.readUTF()) }) {
         val out = ArrayList<LiveStream>()
         val keys = setOf("stream_id", "num", "name", "stream_icon", "category_id", "tv_archive", "tv_archive_duration", "epg_channel_id", "is_adult")
-        streamArray(cachedFile("live", api("get_live_streams"), SIX_HOURS, force), keys) {
+        streamArray(f, keys) {
             val name = it.str("name").trim()
             val cat = it.str("category_id")
-            if (!isBlockedCat(cat) && !ContentFilter.blocked(name) && it.str("is_adult") != "1") out.add(
+            if (!ContentFilter.blocked(name) && it.str("is_adult") != "1") out.add(
                 LiveStream(
                     id = it.str("stream_id"),
                     num = it.int("num"),
@@ -154,6 +185,9 @@ class XtreamClient(val acc: Account, private val http: OkHttpClient, private val
                 )
             )
         }
+        out
+        }
+        val out = all.filter { !isBlockedCat(it.catId) }
         synchronized(epgIds) {
             epgIds.clear(); liveNames.clear()
             out.forEach { s -> if (s.epgId.isNotEmpty()) epgIds.add(s.epgId.lowercase()); liveNames.add(normName(s.name)) }
@@ -162,46 +196,37 @@ class XtreamClient(val acc: Account, private val http: OkHttpClient, private val
     }
 
     fun vods(force: Boolean = false): List<Vod> {
-        val out = ArrayList<Vod>()
-        val keys = setOf("stream_id", "name", "stream_icon", "category_id", "rating", "container_extension", "added", "is_adult")
-        streamArray(cachedFile("vod", api("get_vod_streams"), SIX_HOURS, force), keys) {
-            val name = it.str("name").trim()
-            val cat = it.str("category_id")
-            if (!isBlockedCat(cat) && !ContentFilter.blocked(name) && it.str("is_adult") != "1") out.add(
-                Vod(
-                    id = it.str("stream_id"),
-                    name = name,
-                    icon = it.str("stream_icon"),
-                    catId = cat,
-                    rating = it.str("rating"),
-                    ext = it.str("container_extension").ifBlank { "mp4" },
-                    added = it.long("added")
+        val f = cachedFile("vod", api("get_vod_streams"), SIX_HOURS, force)
+        return snapshot("vod", f, { o, v -> o.writeUTF(v.id); o.writeUTF(v.name); o.writeUTF(v.icon); o.writeUTF(v.catId); o.writeUTF(v.rating); o.writeUTF(v.ext); o.writeLong(v.added) },
+            { i -> Vod(i.readUTF(), i.readUTF(), i.readUTF(), i.readUTF(), i.readUTF(), i.readUTF(), i.readLong()) }) {
+            val out = ArrayList<Vod>()
+            val keys = setOf("stream_id", "name", "stream_icon", "category_id", "rating", "container_extension", "added", "is_adult")
+            streamArray(f, keys) {
+                val name = it.str("name").trim()
+                if (!ContentFilter.blocked(name) && it.str("is_adult") != "1") out.add(
+                    Vod(id = it.str("stream_id"), name = name, icon = it.str("stream_icon"), catId = it.str("category_id"),
+                        rating = it.str("rating"), ext = it.str("container_extension").ifBlank { "mp4" }, added = it.long("added"))
                 )
-            )
-        }
-        return out
+            }
+            out
+        }.filter { !isBlockedCat(it.catId) }
     }
 
     fun series(force: Boolean = false): List<Series> {
-        val out = ArrayList<Series>()
-        val keys = setOf("series_id", "name", "cover", "category_id", "rating", "plot", "releaseDate", "last_modified")
-        streamArray(cachedFile("series", api("get_series"), SIX_HOURS, force), keys) {
-            val name = it.str("name").trim()
-            val cat = it.str("category_id")
-            if (!isBlockedCat(cat) && !ContentFilter.blocked(name)) out.add(
-                Series(
-                    id = it.str("series_id"),
-                    name = name,
-                    cover = it.str("cover"),
-                    catId = cat,
-                    rating = it.str("rating"),
-                    plot = it.str("plot").take(300),
-                    year = it.str("releaseDate").take(4),
-                    modified = it.long("last_modified")
+        val f = cachedFile("series", api("get_series"), SIX_HOURS, force)
+        return snapshot("series", f, { o, v -> o.writeUTF(v.id); o.writeUTF(v.name); o.writeUTF(v.cover); o.writeUTF(v.catId); o.writeUTF(v.rating); o.writeUTF(v.plot); o.writeUTF(v.year); o.writeLong(v.modified) },
+            { i -> Series(i.readUTF(), i.readUTF(), i.readUTF(), i.readUTF(), i.readUTF(), i.readUTF(), i.readUTF(), i.readLong()) }) {
+            val out = ArrayList<Series>()
+            val keys = setOf("series_id", "name", "cover", "category_id", "rating", "plot", "releaseDate", "last_modified")
+            streamArray(f, keys) {
+                val name = it.str("name").trim()
+                if (!ContentFilter.blocked(name)) out.add(
+                    Series(id = it.str("series_id"), name = name, cover = it.str("cover"), catId = it.str("category_id"),
+                        rating = it.str("rating"), plot = it.str("plot").take(300), year = it.str("releaseDate").take(4), modified = it.long("last_modified"))
                 )
-            )
-        }
-        return out
+            }
+            out
+        }.filter { !isBlockedCat(it.catId) }
     }
 
     fun vodInfo(id: String): VodInfo {
