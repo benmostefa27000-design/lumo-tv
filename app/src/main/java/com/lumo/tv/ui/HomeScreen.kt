@@ -131,6 +131,13 @@ fun HomeScreen(m: AppModel) {
     val heroOk = heroList.filter { it.id !in badHero }.ifEmpty { heroList }
     var heroIdx by remember(heroList) { mutableIntStateOf(0) }
     var heroFocused by remember { mutableStateOf(false) }
+    // TV : l'image de fond suit l'affiche sélectionnée dans les rangées (après une courte pause, pour rester fluide)
+    var rowsActive by remember { mutableStateOf(false) }
+    var rowFocusRaw by remember { mutableStateOf<Any?>(null) }
+    var rowFocus by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(rowFocusRaw) { if (rowFocusRaw != null) { kotlinx.coroutines.delay(220); rowFocus = rowFocusRaw } }
+    val onRow: (Any) -> Unit = { o -> if (m.isTv) rowFocusRaw = o }
+    fun Modifier.tvTrack(o: Any?): Modifier = if (!m.isTv || o == null) this else this.onFocusChanged { if (it.hasFocus) onRow(o) }
     // Lu seulement dans le bandeau : le changement d'affiche (toutes les 8 s) ne redessine pas tout l'accueil
     fun heroNow() = heroOk.getOrNull(heroIdx % heroOk.size.coerceAtLeast(1))
     var heroDir by remember { mutableIntStateOf(1) }
@@ -183,8 +190,21 @@ fun HomeScreen(m: AppModel) {
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides (if (m.isTv) spec else MinimalBringIntoView)) {
     val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
     val belowHeroFr = remember { androidx.compose.ui.focus.FocusRequester() }
+    Box(Modifier.fillMaxSize()) {
+    val stage = m.isTv && heroOk.isNotEmpty()
+    val shH = screenHeightDp()
+    val rowsTop by androidx.compose.animation.core.animateDpAsState(if (rowsActive) shH * 0.5f else shH * 0.74f, androidx.compose.animation.core.tween(320), label = "rowsTop")
+    if (stage) heroNow()?.let { hero ->
+        Box(Modifier.onFocusChanged { heroFocused = it.hasFocus; heroFocusNow.set(it.hasFocus); if (it.hasFocus) listScope.launch { listState.animateScrollToItem(0) } }) {
+            FireHero(m, hero, heroOk.size, heroIdx % heroOk.size.coerceAtLeast(1),
+                onStep = { d -> heroIdx = ((heroIdx + d) % heroOk.size + heroOk.size) % heroOk.size },
+                downTo = progFr.firstOrNull(),
+                onNoImage = { if (hero.id !in badHero) badHero.add(hero.id) },
+                alt = if (rowsActive) rowFocus else null, full = true, showButtons = !rowsActive)
+        }
+    }
     LazyColumn(
-        Modifier.fillMaxSize().then(if (!m.isTv) Modifier else Modifier.onPreviewKeyEvent { e ->
+        Modifier.fillMaxSize().then(if (stage) Modifier.padding(top = rowsTop).onFocusChanged { rowsActive = it.hasFocus } else Modifier).then(if (!m.isTv) Modifier else Modifier.onPreviewKeyEvent { e ->
             // TV : ▼ toujours possible. Si la télécommande ne trouve rien en dessous (rangée pas encore affichée),
             // on fait défiler la page puis on réessaie.
             if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown || e.key != androidx.compose.ui.input.key.Key.DirectionDown) return@onPreviewKeyEvent false
@@ -193,10 +213,10 @@ fun HomeScreen(m: AppModel) {
                 heroFocusNow.set(false)
                 val target = progFr.firstOrNull()
                 val ok = target != null && try { target.requestFocus(); true } catch (_: Exception) { false }
-                if (ok) { listScope.launch { kotlinx.coroutines.delay(30); listState.animateScrollToItem(1) }; return@onPreviewKeyEvent true }
+                if (ok) { listScope.launch { kotlinx.coroutines.delay(30); listState.animateScrollToItem(0) }; return@onPreviewKeyEvent true }
                 if (focusMgr.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) return@onPreviewKeyEvent true
                 listScope.launch {
-                    listState.scrollToItem(1)
+                    listState.scrollToItem(0)
                     kotlinx.coroutines.delay(120)
                     if (!focusMgr.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) m.showToast("▼ : rien trouvé sous l'affiche (dis-le-moi)")
                 }
@@ -215,16 +235,7 @@ fun HomeScreen(m: AppModel) {
     ) {
         // Haut de l'accueil classique : grande affiche du film en fondu enchaîné (retour à la version d'avant l'effet iPad)
         // TV : bandeau façon Fire TV (image à droite, texte et boutons à gauche)
-        if (heroOk.isNotEmpty() && m.isTv) item(key = "firehero") {
-            val hero = heroNow() ?: return@item
-            Box(Modifier.onFocusChanged { heroFocused = it.hasFocus; heroFocusNow.set(it.hasFocus); if (it.hasFocus) listScope.launch { listState.animateScrollToItem(0) } }) {
-                FireHero(m, hero, heroOk.size, heroIdx % heroOk.size.coerceAtLeast(1),
-                    onStep = { d -> heroIdx = ((heroIdx + d) % heroOk.size + heroOk.size) % heroOk.size },
-                    downTo = progFr.firstOrNull(),
-                    onNoImage = { if (hero.id !in badHero) badHero.add(hero.id) })
-            }
-        }
-        else if (heroOk.isNotEmpty()) item {
+        if (heroOk.isNotEmpty() && !m.isTv) item {
             val hero = heroNow() ?: return@item
             // Téléphone : défile tout seul, et on peut aussi faire glisser avec le doigt (gauche = suivant, droite = précédent)
             var dragX by remember { mutableFloatStateOf(0f) }
@@ -273,7 +284,7 @@ fun HomeScreen(m: AppModel) {
                 itemsIndexed(progress, key = { _, it -> it.key }) { i, p ->
                     if (cine && C.aurora) AuroraProgressCard(m, p, vodsById, seriesById, onAskRemove = { progAsk = i })
                     else if (cine) CineProgressCard(m, p, vodsById, seriesById, onAskRemove = { progAsk = i })
-                    else ProgressCard(m, p, cardW, vodsById, seriesById, requester = progFr.getOrNull(i), onAskRemove = { progAsk = i })
+                    else Box(Modifier.tvTrack(if (p.kind == "vod") vodsById[p.itemId] else seriesById[p.parentId])) { ProgressCard(m, p, cardW, vodsById, seriesById, requester = progFr.getOrNull(i), onAskRemove = { progAsk = i }) }
                 }
             }
         }
@@ -284,7 +295,7 @@ fun HomeScreen(m: AppModel) {
         }
         val myList = favVod.mapNotNull { vodsById[it] }.map { Triple(it.id, it.name, it.icon) to it } +
             favSer.mapNotNull { seriesById[it] }.map { Triple(it.id, it.name, it.cover) to it }
-        if (myList.isNotEmpty()) item(key = "mylist") { FlowOrRow(m, "Ma liste", "fav", myList.map { it.second }, cardW) }
+        if (myList.isNotEmpty()) item(key = "mylist") { FlowOrRow(m, "Ma liste", "fav", myList.map { it.second }, cardW, onRow) }
         val anim = run { m.store.version; m.store.anim3d } && !m.isTv  // TV : pas de carrousel 3D (plus léger, plus fluide)
         if (anim && recentVods.size >= 3) item(key = "flow") {
             val flow = remember(recentVods) {
@@ -300,7 +311,7 @@ fun HomeScreen(m: AppModel) {
         }
         if (recentVods.isNotEmpty() && !anim) item {
             RowSection(if (m.isTv) "Nouveautés" else "Films ajoutés récemment") {
-                items(recentVods, key = { "rv" + it.id }) { v -> PosterCard(v.name, v.icon, cardW, kind = "movie") { m.go(Screen.MovieDetail(v)) } }
+                items(recentVods, key = { "rv" + it.id }) { v -> Box(Modifier.tvTrack(v)) { PosterCard(v.name, v.icon, cardW, kind = "movie") { m.go(Screen.MovieDetail(v)) } } }
             }
         }
         // Top 10 de la semaine (TMDB) parmi les films de ton abonnement, avec grands numéros
@@ -308,7 +319,7 @@ fun HomeScreen(m: AppModel) {
             RowSection("Top 10 de la semaine") {
                 items(top10.size, key = { "t" + top10[it].id }) { i ->
                     val v = top10[i]
-                    Box(Modifier.width(cardW * (if (m.isTv) 1.3f else 1.5f)), contentAlignment = Alignment.BottomStart) {
+                    Box(Modifier.width(cardW * (if (m.isTv) 1.3f else 1.5f)).tvTrack(v), contentAlignment = Alignment.BottomStart) {
                         Text(
                             "${i + 1}", fontSize = if (m.isTv) 72.sp else 96.sp, fontWeight = FontWeight.Black, color = Color(0xFF2A2A2E),
                             style = androidx.compose.ui.text.TextStyle(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f)),
@@ -321,18 +332,19 @@ fun HomeScreen(m: AppModel) {
                 }
             }
         }
-        if (!m.isTv && recos.second.size >= 3) item(key = "recos") { FlowOrRow(m, "Parce que tu as regardé ${recos.first}", "rc", recos.second, cardW) }
-        if (recentSeries.isNotEmpty()) item(key = "rser") { FlowOrRow(m, "Séries mises à jour", "rs", recentSeries.take(25), cardW) }
+        if (!m.isTv && recos.second.size >= 3) item(key = "recos") { FlowOrRow(m, "Parce que tu as regardé ${recos.first}", "rc", recos.second, cardW, onRow) }
+        if (recentSeries.isNotEmpty()) item(key = "rser") { FlowOrRow(m, "Séries mises à jour", "rs", recentSeries.take(25), cardW, onRow) }
         // Accueil allégé : après « Nouveautés », seulement les séries et les films mis à jour
         val moreVods = recentVods.drop(25).ifEmpty { recentVods }
-        if (!m.isTv && moreVods.isNotEmpty()) item(key = "rvod") { FlowOrRow(m, "Films mis à jour", "rv", moreVods, cardW) }
+        if (!m.isTv && moreVods.isNotEmpty()) item(key = "rvod") { FlowOrRow(m, "Films mis à jour", "rv", moreVods, cardW, onRow) }
+    }
     }
     }
 }
 
 /** Rangée d'affiches en défilement 3D (effet iPad) quand les animations sont activées, sinon rangée classique. */
 @Composable
-private fun FlowOrRow(m: AppModel, title: String, keyPrefix: String, objs: List<Any>, cardW: androidx.compose.ui.unit.Dp) {
+private fun FlowOrRow(m: AppModel, title: String, keyPrefix: String, objs: List<Any>, cardW: androidx.compose.ui.unit.Dp, onRow: ((Any) -> Unit)? = null) {
     // Effet iPad gardé seulement pour « Nouveautés » et les profils : ici, rangée classique
     if (false) {
         val flow = remember(objs) {
@@ -348,9 +360,12 @@ private fun FlowOrRow(m: AppModel, title: String, keyPrefix: String, objs: List<
     } else {
         RowSection(title) {
             items(objs.size, key = { i -> keyPrefix + i }) { i ->
-                when (val o = objs[i]) {
+                val o0 = objs[i]
+                Box(if (onRow != null && m.isTv) Modifier.onFocusChanged { if (it.hasFocus) onRow(o0) } else Modifier) {
+                when (val o = o0) {
                     is Vod -> PosterCard(o.name, o.icon, cardW, kind = "movie") { m.go(Screen.MovieDetail(o)) }
                     is Series -> PosterCard(o.name, o.cover, cardW, badge = if (o.id in m.newEpisodes) "NOUVEAU" else null, kind = "tv") { m.go(Screen.SeriesDetail(o)) }
+                }
                 }
             }
         }
@@ -721,55 +736,76 @@ private fun AuroraProgressCard(m: AppModel, p: Progress, vods: Map<String, Vod>,
 
 /** Accueil TV « cinéma » : image du film en plein écran, titre fin et espacé, badges, boutons en pilule. */
 @Composable
-private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) -> Unit, onDown: () -> Unit = {}, downTo: androidx.compose.ui.focus.FocusRequester? = null, onNoImage: () -> Unit) {
+private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) -> Unit, onDown: () -> Unit = {}, downTo: androidx.compose.ui.focus.FocusRequester? = null, onNoImage: () -> Unit,
+                     alt: Any? = null, full: Boolean = false, showButtons: Boolean = true) {
     val infos = remember { mutableStateMapOf<String, VodInfo?>() }
     val plots = remember { mutableStateMapOf<String, String>() }
-    LaunchedEffect(v.id) {
-        if (!infos.containsKey(v.id)) {
-            val inf = withContext(Dispatchers.IO) { try { m.client?.vodInfo(v.id) } catch (_: Exception) { null } }
-            infos[v.id] = inf
-            plots[v.id] = inf?.plot?.trim().orEmpty().ifBlank { withContext(Dispatchers.IO) { com.lumo.tv.data.TmdbArt.overview("movie", v.name) } }
+    // Ce qui est affiché : le film du bandeau, ou (TV) l'affiche sélectionnée dans les rangées
+    val shown: Any = alt?.takeIf { it is Vod || it is Series } ?: v
+    fun keyOf(o: Any) = when (o) { is Series -> "s" + o.id; is Vod -> "v" + o.id; else -> "" }
+    LaunchedEffect(keyOf(shown)) {
+        val k = keyOf(shown)
+        if (!plots.containsKey(k)) when (val o = shown) {
+            is Vod -> {
+                val inf = withContext(Dispatchers.IO) { try { m.client?.vodInfo(o.id) } catch (_: Exception) { null } }
+                infos[o.id] = inf
+                plots[k] = inf?.plot?.trim().orEmpty().ifBlank { withContext(Dispatchers.IO) { com.lumo.tv.data.TmdbArt.overview("movie", o.name) } }
+            }
+            is Series -> plots[k] = o.plot.trim().ifBlank { withContext(Dispatchers.IO) { com.lumo.tv.data.TmdbArt.overview("tv", o.name) } }
         }
     }
     val bg = C.Bg
-    // Hauteur : le haut de la première rangée dépasse en bas de l'écran
-    val h = screenHeightDp() * 0.74f
+    val sh = screenHeightDp()
+    // Hauteur : plein écran en mode TV « scène » (les rangées passent par-dessus le bas), sinon la 1re rangée dépasse en bas
+    val h = if (full) sh else sh * 0.74f
     Box(Modifier.fillMaxWidth().height(h)) {
-        androidx.compose.animation.Crossfade(targetState = v, animationSpec = androidx.compose.animation.core.tween(900), label = "cineImg", modifier = Modifier.fillMaxSize()) { f ->
-            val art = rememberTmdbArt("movie", f.name)
-            val imgs = listOfNotNull(art?.backdrop?.ifBlank { null }, infos[f.id]?.backdrop?.ifBlank { null }, f.icon.ifBlank { null }).distinct()
-            var ci by remember(f.id, imgs.size) { mutableIntStateOf(0) }
+        androidx.compose.animation.Crossfade(targetState = shown, animationSpec = androidx.compose.animation.core.tween(700), label = "cineImg", modifier = Modifier.fillMaxSize()) { f ->
+            val fn = when (f) { is Series -> f.name; is Vod -> f.name; else -> "" }
+            val fic = when (f) { is Series -> f.cover; is Vod -> f.icon; else -> "" }
+            val art = rememberTmdbArt(if (f is Series) "tv" else "movie", fn)
+            val imgs = listOfNotNull(art?.backdrop?.ifBlank { null }, (f as? Vod)?.let { infos[it.id]?.backdrop?.ifBlank { null } }, fic.ifBlank { null }).distinct()
+            var ci by remember(keyOf(f), imgs.size) { mutableIntStateOf(0) }
             Box(Modifier.fillMaxSize()) {
                 imgs.getOrNull(ci)?.let { img ->
                     AsyncImage(model = img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                        onError = { if (ci + 1 < imgs.size) ci++ else if (f.id == v.id) onNoImage() })
+                        onError = { if (ci + 1 < imgs.size) ci++ else if (f === v) onNoImage() })
                 }
             }
         }
         // Dégradés : sombre à gauche (texte lisible) et en bas (continuité avec les rangées)
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to bg.copy(alpha = 0.95f), 0.38f to bg.copy(alpha = 0.7f), 0.75f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to bg)))
+        Box(Modifier.fillMaxSize().background(if (full) Brush.verticalGradient(0.3f to Color.Transparent, 0.6f to bg.copy(alpha = 0.8f), 1f to bg) else Brush.verticalGradient(0.5f to Color.Transparent, 1f to bg)))
         Column(
-            Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f).padding(start = LocalPad.current, top = 40.dp),
+            if (full) Modifier.align(Alignment.TopStart).fillMaxWidth(0.5f).padding(start = LocalPad.current, top = 64.dp)
+            else Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f).padding(start = LocalPad.current, top = 40.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            androidx.compose.animation.AnimatedContent(targetState = v, label = "cineTxt", transitionSpec = {
-                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(500)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(250))
+            androidx.compose.animation.AnimatedContent(targetState = shown, label = "cineTxt", transitionSpec = {
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(450)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200))
             }) { f ->
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TitleArt(f.name, "movie", 40.sp, 110.dp)
-                    val inf = infos[f.id]
-                    MetaLine(
-                        listOfNotNull(
-                            inf?.year?.ifBlank { null } ?: com.lumo.tv.data.TmdbArt.split(f.name).second.ifBlank { null },
-                            prettyDuration(inf?.duration),
-                            inf?.genre?.ifBlank { null }?.split(",")?.firstOrNull()?.trim(),
-                            f.rating.toDoubleOrNull()?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }
-                        ),
-                        versionBadges(f.name)
-                    )
-                    plots[f.id]?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, color = Color(0xFFD6D6D6), fontSize = 15.sp, lineHeight = 21.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Column(verticalArrangement = Arrangement.spacedBy(if (full) 8.dp else 10.dp)) {
+                    val fn = when (f) { is Series -> f.name; is Vod -> f.name; else -> "" }
+                    TitleArt(fn, if (f is Series) "tv" else "movie", if (full) 34.sp else 40.sp, if (full) 84.dp else 110.dp)
+                    when (f) {
+                        is Vod -> {
+                            val inf = infos[f.id]
+                            MetaLine(
+                                listOfNotNull(
+                                    inf?.year?.ifBlank { null } ?: com.lumo.tv.data.TmdbArt.split(f.name).second.ifBlank { null },
+                                    prettyDuration(inf?.duration),
+                                    inf?.genre?.ifBlank { null }?.split(",")?.firstOrNull()?.trim(),
+                                    f.rating.toDoubleOrNull()?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }
+                                ),
+                                versionBadges(f.name)
+                            )
+                        }
+                        is Series -> MetaLine(
+                            listOfNotNull(f.year.ifBlank { null }, "Série", f.rating.toDoubleOrNull()?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }),
+                            versionBadges(f.name)
+                        )
+                    }
+                    plots[keyOf(f)]?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = Color(0xFFD6D6D6), fontSize = if (full) 14.sp else 15.sp, lineHeight = if (full) 19.sp else 21.sp, maxLines = if (full && !showButtons) 2 else 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -777,7 +813,8 @@ private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) 
             val lectureFr = remember { androidx.compose.ui.focus.FocusRequester() }
             DisposableEffect(lectureFr) { m.tvEntry = lectureFr; onDispose { if (m.tvEntry === lectureFr) m.tvEntry = null } }
             // Boutons hors de l'animation : la sélection de la télécommande ne saute pas quand le film change
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp).onPreviewKeyEvent { e ->
+            val btnAlpha by androidx.compose.animation.core.animateFloatAsState(if (showButtons) 1f else 0f, label = "btn")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp).graphicsLayer { alpha = btnAlpha }.onPreviewKeyEvent { e ->
                 if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && e.key == androidx.compose.ui.input.key.Key.DirectionDown) onDown()
                 false
             }) {
@@ -793,8 +830,8 @@ private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) 
                 }
             }
         }
-        if (count > 1) Row(
-            Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 90.dp),
+        if (count > 1 && showButtons) Row(
+            Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = if (full) sh * 0.28f else 90.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             repeat(count) { i ->
