@@ -13,6 +13,7 @@ private const val PIP_ACTION = "com.lumo.tv.PIP_CONTROL"
 
 class MainActivity : ComponentActivity() {
     lateinit var model: AppModel
+    companion object { @Volatile private var shared: AppModel? = null }
     private val ready get() = ::model.isInitialized
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,9 +41,15 @@ class MainActivity : ComponentActivity() {
 
     private fun startNormal() {
         Downloads.init(applicationContext)
-        model = AppModel(applicationContext)
+        // Un seul AppModel pour toute la vie de l'appli : avant, chaque réouverture en créait un nouveau
+        // sans arrêter l'ancien (boucles de synchro, connexions…) → les fils s'accumulaient jusqu'au plantage
+        // « OutOfMemoryError: pthread_create ».
+        val existing = shared
+        model = existing ?: AppModel(applicationContext).also { shared = it }
+        // Réouverture : on ne relance pas une vidéo laissée en cours
+        if (existing != null) try { if (existing.stack.size > 1) existing.stack.removeAll { it is Screen.Player } } catch (_: Exception) { }
         // Images : moins de mémoire sur TV (Fire Stick = peu de RAM), cache disque pour ne pas retélécharger
-        try {
+        if (existing == null) try {
             val tv = model.isTv
             coil.Coil.setImageLoader(
                 coil.ImageLoader.Builder(applicationContext)
