@@ -193,12 +193,12 @@ fun HomeScreen(m: AppModel) {
     Box(Modifier.fillMaxSize()) {
     val stage = m.isTv && heroOk.isNotEmpty()
     val shH = screenHeightDp()
-    val rowsTop by androidx.compose.animation.core.animateDpAsState(if (rowsActive) shH * 0.5f else shH * 0.74f, androidx.compose.animation.core.tween(320), label = "rowsTop")
+    val rowsTop by androidx.compose.animation.core.animateDpAsState(if (rowsActive) shH * 0.5f else shH * 0.74f, androidx.compose.animation.core.spring(dampingRatio = 0.82f, stiffness = 380f), label = "rowsTop")
     if (stage) heroNow()?.let { hero ->
         Box(Modifier.onFocusChanged { heroFocused = it.hasFocus; heroFocusNow.set(it.hasFocus); if (it.hasFocus) listScope.launch { listState.animateScrollToItem(0) } }) {
             FireHero(m, hero, heroOk.size, heroIdx % heroOk.size.coerceAtLeast(1),
                 onStep = { d -> heroIdx = ((heroIdx + d) % heroOk.size + heroOk.size) % heroOk.size },
-                downTo = progFr.firstOrNull(),
+                downTo = null,  // ▼ naturel vers les rangées (une affiche sortie de l'écran faisait planter)
                 onNoImage = { if (hero.id !in badHero) badHero.add(hero.id) },
                 alt = if (rowsActive) rowFocus else null, full = true, showButtons = !rowsActive)
         }
@@ -776,7 +776,7 @@ private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) 
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to bg.copy(alpha = 0.95f), 0.38f to bg.copy(alpha = 0.7f), 0.75f to Color.Transparent)))
         Box(Modifier.fillMaxSize().background(if (full) Brush.verticalGradient(0.3f to Color.Transparent, 0.6f to bg.copy(alpha = 0.8f), 1f to bg) else Brush.verticalGradient(0.5f to Color.Transparent, 1f to bg)))
         Column(
-            if (full) Modifier.align(Alignment.TopStart).fillMaxWidth(0.5f).padding(start = LocalPad.current, top = 64.dp)
+            if (full) Modifier.align(Alignment.TopStart).fillMaxWidth(0.55f).padding(start = LocalPad.current, top = 44.dp)
             else Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f).padding(start = LocalPad.current, top = 40.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {

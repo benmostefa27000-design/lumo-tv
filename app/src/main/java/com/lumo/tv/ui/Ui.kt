@@ -88,7 +88,7 @@ fun FocusBox(
 ) {
     var focused by remember { mutableStateOf(false) }
     var longFired by remember { mutableStateOf(false) }
-    val s by animateFloatAsState(if (focused) scale else 1f, label = "focusScale")
+    val s by animateFloatAsState(if (focused) scale else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 520f), label = "focusScale")
     Box(
         modifier
             .graphicsLayer { scaleX = s; scaleY = s }

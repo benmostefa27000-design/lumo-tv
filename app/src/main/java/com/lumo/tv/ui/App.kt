@@ -154,7 +154,8 @@ fun LumoApp(m: AppModel) {
 
 @Composable
 fun MainScreen(m: AppModel) {
-    val glass = glassOf(C.style)
+    // TV : barre latérale en verre (style Glassy Sidebar), sans flou réel pour rester fluide
+    val glass = if (m.isTv) glassOf("night") else glassOf(C.style)
     if (m.isTv && glass != null) {
         TvGlassMain(m, glass)
     } else if (m.isTv) {
@@ -242,7 +243,8 @@ private fun TvGlassMain(m: AppModel, g: Glass) {
 @Composable
 private fun GlassRail(m: AppModel, g: Glass, expanded: Boolean, railFr: FocusRequester) {
     val shape = RoundedCornerShape(24.dp)
-    val w by androidx.compose.animation.core.animateDpAsState(if (expanded) 250.dp else RAIL.dp, androidx.compose.animation.core.tween(220), label = "railW")
+    // Ressort façon Smooth 0.7.1 (amorti 0,78) : la barre s'ouvre et se replie en souplesse
+    val w by androidx.compose.animation.core.animateDpAsState(if (expanded) 250.dp else RAIL.dp, androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 420f), label = "railW")
     val tabs = listOf(Tab.Home, Tab.Live, Tab.Movies, Tab.Series, Tab.MyList)
     // Au démarrage : sélection sur l'onglet actif
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); try { railFr.requestFocus() } catch (_: Exception) { } }
