@@ -83,6 +83,8 @@ class AppModel(private val context: Context) {
     val store = Store(context)
     init { com.lumo.tv.data.TmdbArt.init(context, http); com.lumo.tv.data.TmdbArt.key = store.tmdbKey() }
     val sync = SyncClient(BuildConfig.SYNC_URL, http)
+    /** Résumé du dernier plantage (déclaré AVANT les blocs init : sinon plantage en boucle au démarrage). */
+    var crashText by mutableStateOf<String?>(null)
 
     val isTv: Boolean = run {
         val pm = context.packageManager
@@ -154,7 +156,7 @@ class AppModel(private val context: Context) {
         scope.launch(Dispatchers.IO) { try { java.io.File(context.cacheDir, "xtream").deleteRecursively() } catch (_: Exception) { } }  // ancien emplacement du catalogue
         startSyncLoop()
         startCommandListener()
-        sendPendingCrash()
+        try { sendPendingCrash() } catch (_: Throwable) { try { Crash.clear(context) } catch (_: Throwable) { } }
         scope.launch { kotlinx.coroutines.delay(if (isTv) 25_000 else 8_000); checkUpdate(silent = true) }
     }
 
@@ -1011,7 +1013,6 @@ class AppModel(private val context: Context) {
 
     /** Envoie le rapport du dernier plantage (aucune donnée perso : appareil, version, erreur). */
     /** Résumé du dernier plantage, affiché au démarrage (à prendre en photo). */
-    var crashText by mutableStateOf<String?>(null)
 
     private fun sendPendingCrash() {
         val txt = Crash.pending(context) ?: return

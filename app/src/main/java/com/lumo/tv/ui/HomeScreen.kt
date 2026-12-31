@@ -86,7 +86,7 @@ private fun buildHome(m: AppModel, allV: List<Vod>, allS: List<Series>, vodCats:
 
 @Composable
 fun HomeScreen(m: AppModel) {
-    if (m.loading && m.vods.isEmpty() && m.series.isEmpty()) { Loading("Chargement du catalogue…"); return }
+    if (m.loading && m.vods.isEmpty()) { Loading("Chargement du catalogue…"); return }
     if (m.loadError != null && m.vods.isEmpty()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text(m.loadError ?: "", color = C.Sub)
@@ -759,7 +759,7 @@ private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) 
     // Hauteur : plein écran en mode TV « scène » (les rangées passent par-dessus le bas), sinon la 1re rangée dépasse en bas
     val h = if (full) sh else sh * 0.74f
     Box(Modifier.fillMaxWidth().height(h)) {
-        androidx.compose.animation.Crossfade(targetState = shown, animationSpec = androidx.compose.animation.core.tween(700), label = "cineImg", modifier = Modifier.fillMaxSize()) { f ->
+        androidx.compose.animation.Crossfade(targetState = shown, animationSpec = androidx.compose.animation.core.tween(if (full) 260 else 700), label = "cineImg", modifier = Modifier.fillMaxSize()) { f ->
             val fn = when (f) { is Series -> f.name; is Vod -> f.name; else -> "" }
             val fic = when (f) { is Series -> f.cover; is Vod -> f.icon; else -> "" }
             val art = rememberTmdbArt(if (f is Series) "tv" else "movie", fn)
@@ -767,7 +767,7 @@ private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) 
             var ci by remember(keyOf(f), imgs.size) { mutableIntStateOf(0) }
             Box(Modifier.fillMaxSize()) {
                 imgs.getOrNull(ci)?.let { img ->
-                    AsyncImage(model = img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                    AsyncImage(model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(img).size(1280, 720).build(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                         onError = { if (ci + 1 < imgs.size) ci++ else if (f === v) onNoImage() })
                 }
             }
@@ -781,7 +781,7 @@ private fun FireHero(m: AppModel, v: Vod, count: Int, index: Int, onStep: (Int) 
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             androidx.compose.animation.AnimatedContent(targetState = shown, label = "cineTxt", transitionSpec = {
-                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(450)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200))
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
             }) { f ->
                 Column(verticalArrangement = Arrangement.spacedBy(if (full) 8.dp else 10.dp)) {
                     val fn = when (f) { is Series -> f.name; is Vod -> f.name; else -> "" }

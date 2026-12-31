@@ -220,14 +220,18 @@ private fun TvGlassMain(m: AppModel, g: Glass) {
     BackHandler(enabled = !railFocused) { try { railFr.requestFocus() } catch (_: Exception) { } }
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().padding(start = if (fullBleed) 0.dp else (RAIL + 16).dp, top = if (fullBleed) 0.dp else 20.dp)
+            Modifier.fillMaxSize().padding(start = if (fullBleed) 0.dp else 16.dp, top = if (fullBleed) 0.dp else 20.dp)
                 .focusRequester(contentFr).focusGroup()
-        ) { TabContent(m, tvPad = if (fullBleed) (RAIL + 40).dp else 32.dp) }
+        ) { TabContent(m, tvPad = if (fullBleed) 48.dp else 32.dp) }
+        // Au démarrage : sélection dans le contenu (la barre reste cachée)
+        LaunchedEffect(Unit) { kotlinx.coroutines.delay(400); try { m.tvEntry?.requestFocus() ?: contentFr.requestFocus() } catch (_: Exception) { } }
+        // Barre cachée hors de l'écran ; elle glisse (ressort façon Smooth) quand on va à gauche ou qu'on appuie sur Retour
+        val railX by androidx.compose.animation.core.animateDpAsState(if (railFocused) 0.dp else (-290).dp, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 500f), label = "railX")
         // Heure en haut à droite
         Box(Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 32.dp)
             .background(Color(0x33000000), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp)) { TvClock() }
         Box(
-            Modifier.padding(start = 14.dp, top = 14.dp, bottom = 14.dp).fillMaxHeight()
+            Modifier.offset(x = railX).padding(start = 14.dp, top = 14.dp, bottom = 14.dp).fillMaxHeight()
                 .onFocusChanged { railFocused = it.hasFocus }
                 .onPreviewKeyEvent { e ->
                     if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && e.key == androidx.compose.ui.input.key.Key.DirectionRight) {
@@ -236,18 +240,18 @@ private fun TvGlassMain(m: AppModel, g: Glass) {
                         true
                     } else false
                 }
-        ) { GlassRail(m, g, expanded = railFocused, railFr = railFr) }
+        ) { GlassRail(m, g, expanded = railFocused, railFr = railFr, contentFr = contentFr) }
     }
 }
 
 @Composable
-private fun GlassRail(m: AppModel, g: Glass, expanded: Boolean, railFr: FocusRequester) {
+private fun GlassRail(m: AppModel, g: Glass, expanded: Boolean, railFr: FocusRequester, contentFr: FocusRequester? = null) {
     val shape = RoundedCornerShape(24.dp)
     // Ressort façon Smooth 0.7.1 (amorti 0,78) : la barre s'ouvre et se replie en souplesse
     val w by androidx.compose.animation.core.animateDpAsState(if (expanded) 250.dp else RAIL.dp, androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 420f), label = "railW")
     val tabs = listOf(Tab.Home, Tab.Live, Tab.Movies, Tab.Series, Tab.MyList)
     // Au démarrage : sélection sur l'onglet actif
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); try { railFr.requestFocus() } catch (_: Exception) { } }
+    // (la barre ne prend plus la sélection au démarrage : elle reste cachée)
     Row(Modifier.width(w).fillMaxHeight().glassPanel(g, shape, strong = expanded).clip(shape)) {
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 10.dp, top = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // Logo + nom
@@ -262,7 +266,7 @@ private fun GlassRail(m: AppModel, g: Glass, expanded: Boolean, railFr: FocusReq
                 val active = m.tab == t
                 RailItem(g, expanded, active = active, label = if (t == Tab.Live) "Direct" else t.label,
                     railFr = if (active) railFr else null,
-                    onFocus = { if (m.tab != t) { kotlinx.coroutines.delay(220); m.tab = t } }, onClick = { m.tab = t }) { c ->
+                    onClick = { m.tab = t; try { contentFr?.requestFocus() } catch (_: Exception) { } }) { c ->
                     androidx.compose.foundation.Canvas(Modifier.size(22.dp)) { drawTab(t, c) }
                 }
             }
@@ -317,7 +321,8 @@ private fun RailItem(
 
 @Composable
 private fun TabBody(m: AppModel) {
-    if (m.isTv) { TvSoftTabs(m); return }
+    // TV : changement d'onglet instantané (l'animation gardait 2 pages entières en mémoire → saccades)
+    if (m.isTv) { TabPage(m, m.tab); return }
     PhoneRevealTabs(m)
 }
 
