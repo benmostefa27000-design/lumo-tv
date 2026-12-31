@@ -139,7 +139,7 @@ class AppModel(private val context: Context) {
         if (acc == null) {
             stack.add(Screen.Login)
         } else {
-            client = XtreamClient(acc, http, context.cacheDir)
+            client = XtreamClient(acc, http, context.filesDir)
             // Profil Enfants verrouillé : on reste dessus au redémarrage.
             val p = profile
             stack.add(if (p != null && p.kids && store.pin().isNotEmpty()) Screen.Main else Screen.Profiles)
@@ -151,6 +151,7 @@ class AppModel(private val context: Context) {
                 withContext(Dispatchers.Main) { ensureSourceRegistered(acc) }
             }
         }
+        scope.launch(Dispatchers.IO) { try { java.io.File(context.cacheDir, "xtream").deleteRecursively() } catch (_: Exception) { } }  // ancien emplacement du catalogue
         startSyncLoop()
         startCommandListener()
         sendPendingCrash()
@@ -176,7 +177,7 @@ class AppModel(private val context: Context) {
 
     suspend fun login(acc: Account): String? = withContext(Dispatchers.IO) {
         try {
-            val c = XtreamClient(acc, http, context.cacheDir)
+            val c = XtreamClient(acc, http, context.filesDir)
             val a = c.auth()
             if (!a.ok) return@withContext a.message
             withContext(Dispatchers.Main) {
@@ -223,7 +224,7 @@ class AppModel(private val context: Context) {
     /** Ajoute une source après avoir vérifié qu'elle fonctionne. Renvoie un message d'erreur, ou null. */
     suspend fun addSource(name: String, acc: Account): String? = withContext(Dispatchers.IO) {
         try {
-            val a = XtreamClient(acc, http, context.cacheDir).auth()
+            val a = XtreamClient(acc, http, context.filesDir).auth()
             if (!a.ok) return@withContext a.message
             withContext(Dispatchers.Main) {
                 commit(store.saveSource(Source("s_" + acc.key().take(10), name.ifBlank { acc.server.substringAfter("//").substringBefore(":") }, acc)))
@@ -240,7 +241,7 @@ class AppModel(private val context: Context) {
     /** Passe sur une autre source : le catalogue est rechargé, profils/favoris/synchro restent. */
     suspend fun switchSource(src: Source): String? = withContext(Dispatchers.IO) {
         try {
-            val c = XtreamClient(src.account, http, context.cacheDir)
+            val c = XtreamClient(src.account, http, context.filesDir)
             val a = c.auth()
             if (!a.ok) return@withContext a.message
             withContext(Dispatchers.Main) {
@@ -378,13 +379,12 @@ class AppModel(private val context: Context) {
                     val vc = c.vodCategories(f)
                     val sc = c.seriesCategories(f)
                     withContext(Dispatchers.Main) { liveCats = sortCats(lc); vodCats = sortCats(vc); seriesCats = sortCats(sc) }
-                    val l = c.liveStreams(f)
-                    withContext(Dispatchers.Main) { live = l }
-                    val v = c.vods(f)
-                    withContext(Dispatchers.Main) { vods = v }
-                    val s = c.series(f)
-                    withContext(Dispatchers.Main) { series = s }
-                    checkNewEpisodes(s)
+                    // Films, séries et chaînes lus en même temps (plusieurs cœurs) : l'accueil s'affiche dès que les films sont prêts
+                    kotlinx.coroutines.coroutineScope {
+                        launch { val v = c.vods(f); withContext(Dispatchers.Main) { vods = v } }
+                        launch { val s = c.series(f); withContext(Dispatchers.Main) { series = s }; checkNewEpisodes(s) }
+                        launch { val l = c.liveStreams(f); withContext(Dispatchers.Main) { live = l } }
+                    }
                 }
                 c.staleSeen = false
                 c.preferCache = !force

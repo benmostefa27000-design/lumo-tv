@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         val done = mutableListOf<String>()
         try { androidx.work.WorkManager.getInstance(applicationContext).cancelAllWork(); done += "téléchargements en attente annulés" } catch (_: Throwable) { }
         try {
-            cacheDir.listFiles()?.filter { it.name != "images" }?.forEach { it.deleteRecursively() }
+            cacheDir.listFiles()?.filter { it.name != "images" }?.forEach { it.deleteRecursively() }; java.io.File(filesDir, "xtream").deleteRecursively()
             done += "cache du catalogue vidé"
         } catch (_: Throwable) { }
         return if (done.isEmpty()) "Rien à réparer" else done.joinToString(", ").replaceFirstChar { it.uppercase() }
